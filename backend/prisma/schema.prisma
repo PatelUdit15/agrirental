@@ -1,0 +1,777 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS — Udit (Booking Manager & Fleet Manager)
+// ============================================================================
+
+enum CommunicationPreference {
+  PHONE
+  WHATSAPP
+  SMS
+  IN_PERSON
+}
+
+enum LandUnit {
+  ACRE
+  BIGHA
+  HECTARE
+  SQUARE_METER
+}
+
+enum InquirySource {
+  PHONE_CALL
+  MISSED_CALL
+  WHATSAPP_TEXT
+  WHATSAPP_VOICE
+  WALK_IN
+  VILLAGE_REP
+}
+
+enum InquiryStatus {
+  NEW
+  CONTACTED
+  FOLLOW_UP
+  CONVERTED
+  CLOSED
+  LOST
+}
+
+enum ServiceBillingUnit {
+  PER_HOUR
+  PER_ACRE
+  PER_DAY
+
+  @@map("service_billing_unit")
+}
+
+enum ResourceKind {
+  TRACTOR
+  ROTAVATOR
+  SEED_DRILL
+  COMBINE_HARVESTER
+  STRAW_REAPER
+  SMALL_TOOL
+  OPERATOR
+}
+
+enum BookingType {
+  DIRECT
+  INQUIRY
+  GROUP_CHILD
+  FOLLOW_UP
+}
+
+enum BookingStatus {
+  PENDING
+  WAITLISTED
+  CONFIRMED
+  IN_PROGRESS
+  RESCHEDULE_REQUIRED
+  COMPLETED
+  CANCELLED
+}
+
+enum GroupBookingStatus {
+  PENDING
+  PARTIALLY_CONFIRMED
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum AllocationResourceType {
+  EQUIPMENT
+  OPERATOR
+}
+
+enum AllocationType {
+  BOOKING
+  TRAVEL_BUFFER
+  MAINTENANCE
+  BREAKDOWN
+  LEAVE
+}
+
+enum ResourceAllocationStatus {
+  ACTIVE
+  RELEASED
+  CANCELLED
+
+  @@map("resource_allocation_status")
+}
+
+enum QueueStatus {
+  QUEUED
+  WAITLISTED
+  PROMOTED
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum WeatherImpactLevel {
+  NONE
+  LOW
+  MODERATE
+  SEVERE
+}
+
+enum RescheduleTrigger {
+  MANUAL
+  WEATHER
+  BREAKDOWN
+  OPERATOR_LEAVE
+  QUEUE_PROMOTION
+}
+
+enum LinkedBookingType {
+  STRAW_REAPER_AFTER_HARVEST
+}
+
+enum LinkedBookingStatus {
+  PENDING_RATE
+  PENDING
+  WAITLISTED
+  CONFIRMED
+  CANCELLED
+}
+
+enum EquipmentStatus {
+  AVAILABLE
+  IN_USE
+  MAINTENANCE
+  BREAKDOWN
+  RETIRED
+}
+
+// ============================================================================
+// AUTHORITATIVE MODELS OWNED BY UDIT (24 MODELS)
+// ============================================================================
+
+model Village {
+  id                  String              @id @default(uuid()) @db.Uuid
+  code                String              @unique @db.VarChar(32)
+  name                String              @db.VarChar(120)
+  district            String              @db.VarChar(120)
+  tehsil              String?             @db.VarChar(120)
+  state               String              @default("Madhya Pradesh") @db.VarChar(80)
+  pincode             String?             @db.VarChar(12)
+  isActive            Boolean             @default(true) @map("is_active")
+  createdAt           DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  farmers             Farmer[]
+  fields              Field[]
+  farmerGroups        FarmerGroup[]
+  inquiries           Inquiry[]
+  weatherRecords      WeatherRecord[]
+  travelTimesFrom     VillageTravelTime[] @relation("OriginVillage")
+  travelTimesTo       VillageTravelTime[] @relation("DestinationVillage")
+
+  @@unique([name, district])
+  @@index([district])
+  @@map("villages")
+}
+
+model UnitConversion {
+  id              String    @id @default(uuid()) @db.Uuid
+  district        String    @db.VarChar(120)
+  unit            LandUnit
+  toAcreFactor    Decimal   @map("to_acre_factor") @db.Decimal(10, 6)
+  label           String?   @db.VarChar(80)
+  notes           String?
+  effectiveFrom   DateTime  @default(now()) @map("effective_from") @db.Timestamptz(6)
+  effectiveTo     DateTime? @map("effective_to") @db.Timestamptz(6)
+  isActive        Boolean   @default(true) @map("is_active")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([district, unit, effectiveFrom])
+  @@index([district, unit, isActive])
+  @@map("unit_conversions")
+}
+
+model Farmer {
+  id                      String                  @id @default(uuid()) @db.Uuid
+  code                    String                  @unique @db.VarChar(32)
+  fullName                String                  @map("full_name") @db.VarChar(160)
+  phone                   String                  @unique @db.VarChar(20)
+  alternatePhone          String?                 @map("alternate_phone") @db.VarChar(20)
+  villageId               String                  @map("village_id") @db.Uuid
+  address                 String?
+  primaryCrop             String?                 @map("primary_crop") @db.VarChar(100)
+  communicationPreference CommunicationPreference @default(PHONE) @map("communication_preference")
+  notes                   String?
+  isActive                Boolean                 @default(true) @map("is_active")
+  createdAt               DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  village                 Village                 @relation(fields: [villageId], references: [id])
+  fields                  Field[]
+  groupMemberships        FarmerGroupMember[]
+  inquiries               Inquiry[]
+  bookings                Booking[]
+  representedGroups       FarmerGroup[]           @relation("GroupRepresentative")
+
+  @@index([villageId])
+  @@index([fullName])
+  @@map("farmers")
+}
+
+model Field {
+  id                  String    @id @default(uuid()) @db.Uuid
+  code                String    @unique @db.VarChar(32)
+  name                String    @db.VarChar(120)
+  farmerId            String    @map("farmer_id") @db.Uuid
+  villageId           String    @map("village_id") @db.Uuid
+  originalArea        Decimal   @map("original_area") @db.Decimal(10, 4)
+  originalUnit        LandUnit  @map("original_unit")
+  conversionFactor    Decimal   @map("conversion_factor") @db.Decimal(10, 6)
+  standardizedAcres   Decimal   @map("standardized_acres") @db.Decimal(10, 4)
+  cropType            String?   @map("crop_type") @db.VarChar(100)
+  latitude            Decimal?  @db.Decimal(10, 7)
+  longitude           Decimal?  @db.Decimal(10, 7)
+  accessInstructions  String?   @map("access_instructions")
+  isActive            Boolean   @default(true) @map("is_active")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  farmer              Farmer    @relation(fields: [farmerId], references: [id])
+  village             Village   @relation(fields: [villageId], references: [id])
+  inquiries           Inquiry[]
+  bookings            Booking[]
+
+  @@index([farmerId])
+  @@index([villageId])
+  @@map("fields")
+}
+
+model FarmerGroup {
+  id                  String              @id @default(uuid()) @db.Uuid
+  code                String              @unique @db.VarChar(32)
+  name                String              @db.VarChar(160)
+  villageId           String              @map("village_id") @db.Uuid
+  representativeId    String?             @map("representative_id") @db.Uuid
+  representativeName  String              @map("representative_name") @db.VarChar(160)
+  representativePhone String              @map("representative_phone") @db.VarChar(20)
+  sarpanchContact     String?             @map("sarpanch_contact") @db.VarChar(160)
+  notes               String?
+  isActive            Boolean             @default(true) @map("is_active")
+  createdAt           DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  village             Village             @relation(fields: [villageId], references: [id])
+  representative      Farmer?             @relation("GroupRepresentative", fields: [representativeId], references: [id])
+  members             FarmerGroupMember[]
+  rates               GroupRate[]
+  groupBookings       GroupBooking[]
+  inquiries           Inquiry[]
+
+  @@index([villageId])
+  @@map("farmer_groups")
+}
+
+model FarmerGroupMember {
+  id        String      @id @default(uuid()) @db.Uuid
+  groupId   String      @map("group_id") @db.Uuid
+  farmerId  String      @map("farmer_id") @db.Uuid
+  joinedAt  DateTime    @default(now()) @map("joined_at") @db.Timestamptz(6)
+  isActive  Boolean     @default(true) @map("is_active")
+
+  group     FarmerGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  farmer    Farmer      @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, farmerId])
+  @@index([farmerId])
+  @@map("farmer_group_members")
+}
+
+model RentalService {
+  id                        String                @id @default(uuid()) @db.Uuid
+  code                      String                @unique @db.VarChar(32)
+  name                      String                @db.VarChar(120)
+  description               String?
+  billingUnit               ServiceBillingUnit    @map("billing_unit")
+  standardRate              Decimal?              @map("standard_rate") @db.Decimal(12, 2)
+  includesOperator          Boolean               @default(true) @map("includes_operator")
+  includesFuel              Boolean               @default(false) @map("includes_fuel")
+  defaultDepositAmount      Decimal?              @map("default_deposit_amount") @db.Decimal(12, 2)
+  productivityPerHour       Decimal?              @map("productivity_per_hour") @db.Decimal(8, 2)
+  defaultSetupMinutes       Int                   @default(15) @map("default_setup_minutes")
+  isRateConfigured          Boolean               @default(false) @map("is_rate_configured")
+  isActive                  Boolean               @default(true) @map("is_active")
+  createdAt                 DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  requiredResources         ServiceResource[]
+  groupRates                GroupRate[]
+  inquiries                 Inquiry[]
+  bookings                  Booking[]
+  groupBookings             GroupBooking[]
+  rateSnapshots             BookingRateSnapshot[]
+
+  @@map("rental_services")
+}
+
+model ServiceResource {
+  id                String        @id @default(uuid()) @db.Uuid
+  serviceId         String        @map("service_id") @db.Uuid
+  resourceKind      ResourceKind  @map("resource_kind")
+  quantity          Int           @default(1)
+  isMandatory       Boolean       @default(true) @map("is_mandatory")
+  compatibilityTag  String?       @map("compatibility_tag") @db.VarChar(60)
+  notes             String?
+
+  service           RentalService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceId, resourceKind])
+  @@map("service_resources")
+}
+
+model GroupRate {
+  id            String        @id @default(uuid()) @db.Uuid
+  groupId       String        @map("group_id") @db.Uuid
+  serviceId     String        @map("service_id") @db.Uuid
+  agreedRate    Decimal       @map("agreed_rate") @db.Decimal(12, 2)
+  billingUnit   ServiceBillingUnit @map("billing_unit")
+  effectiveFrom DateTime      @map("effective_from") @db.Timestamptz(6)
+  effectiveTo   DateTime?     @map("effective_to") @db.Timestamptz(6)
+  notes         String?
+  isActive      Boolean       @default(true) @map("is_active")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  group         FarmerGroup   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  service       RentalService @relation(fields: [serviceId], references: [id])
+
+  @@index([groupId, serviceId, isActive])
+  @@map("group_rates")
+}
+
+model Inquiry {
+  id                      String            @id @default(uuid()) @db.Uuid
+  code                    String            @unique @db.VarChar(32)
+  source                  InquirySource
+  status                  InquiryStatus     @default(NEW)
+  phone                   String            @db.VarChar(20)
+  callerName              String?           @map("caller_name") @db.VarChar(160)
+  receivedAt              DateTime          @default(now()) @map("received_at") @db.Timestamptz(6)
+  farmerId                String?           @map("farmer_id") @db.Uuid
+  villageId               String?           @map("village_id") @db.Uuid
+  fieldId                 String?           @map("field_id") @db.Uuid
+  farmerGroupId           String?           @map("farmer_group_id") @db.Uuid
+  requestedServiceId      String?           @map("requested_service_id") @db.Uuid
+  cropType                String?           @map("crop_type") @db.VarChar(100)
+  preferredDateStart      DateTime?         @map("preferred_date_start") @db.Timestamptz(6)
+  preferredDateEnd        DateTime?         @map("preferred_date_end") @db.Timestamptz(6)
+  estimatedQuantity       Decimal?          @map("estimated_quantity") @db.Decimal(10, 4)
+  voiceNoteReference      String?           @map("voice_note_reference")
+  notes                   String?
+  nextFollowUpAt          DateTime?         @map("next_follow_up_at") @db.Timestamptz(6)
+  convertedBookingId      String?           @unique @map("converted_booking_id") @db.Uuid
+  convertedGroupBookingId String?           @unique @map("converted_group_booking_id") @db.Uuid
+  assignedToUserId        String?           @map("assigned_to_user_id") @db.VarChar(100)
+  createdAt               DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  farmer                  Farmer?           @relation(fields: [farmerId], references: [id])
+  village                 Village?          @relation(fields: [villageId], references: [id])
+  field                   Field?            @relation(fields: [fieldId], references: [id])
+  farmerGroup             FarmerGroup?      @relation(fields: [farmerGroupId], references: [id])
+  requestedService        RentalService?    @relation(fields: [requestedServiceId], references: [id])
+  followUps               InquiryFollowUp[]
+  convertedBooking        Booking?          @relation("InquiryToBooking", fields: [convertedBookingId], references: [id])
+  convertedGroupBooking   GroupBooking?     @relation("InquiryToGroupBooking", fields: [convertedGroupBookingId], references: [id])
+
+  @@index([status, receivedAt])
+  @@index([phone])
+  @@index([nextFollowUpAt])
+  @@map("inquiries")
+}
+
+model InquiryFollowUp {
+  id              String    @id @default(uuid()) @db.Uuid
+  inquiryId       String    @map("inquiry_id") @db.Uuid
+  note            String
+  outcome         String?   @db.VarChar(120)
+  contactedAt     DateTime  @default(now()) @map("contacted_at") @db.Timestamptz(6)
+  nextFollowUpAt  DateTime? @map("next_follow_up_at") @db.Timestamptz(6)
+  createdByUserId String    @map("created_by_user_id") @db.VarChar(100)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  inquiry         Inquiry   @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+
+  @@index([inquiryId, contactedAt])
+  @@map("inquiry_follow_ups")
+}
+
+model GroupBooking {
+  id                    String             @id @default(uuid()) @db.Uuid
+  code                  String             @unique @db.VarChar(32)
+  farmerGroupId         String             @map("farmer_group_id") @db.Uuid
+  serviceId             String             @map("service_id") @db.Uuid
+  status                GroupBookingStatus @default(PENDING)
+  requestedWindowStart  DateTime           @map("requested_window_start") @db.Timestamptz(6)
+  requestedWindowEnd    DateTime           @map("requested_window_end") @db.Timestamptz(6)
+  totalEstimatedAcres   Decimal            @default(0) @map("total_estimated_acres") @db.Decimal(10, 4)
+  originalRequestAt     DateTime           @default(now()) @map("original_request_at") @db.Timestamptz(6)
+  notes                 String?
+  createdByUserId       String?            @map("created_by_user_id") @db.VarChar(100)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  farmerGroup           FarmerGroup        @relation(fields: [farmerGroupId], references: [id])
+  service               RentalService      @relation(fields: [serviceId], references: [id])
+  childBookings         Booking[]
+  sourceInquiry         Inquiry?           @relation("InquiryToGroupBooking")
+
+  @@index([farmerGroupId, status])
+  @@map("group_bookings")
+}
+
+model Booking {
+  id                    String                @id @default(uuid()) @db.Uuid
+  code                  String                @unique @db.VarChar(32)
+  bookingType           BookingType           @default(DIRECT) @map("booking_type")
+  status                BookingStatus         @default(PENDING)
+  farmerId              String                @map("farmer_id") @db.Uuid
+  fieldId               String                @map("field_id") @db.Uuid
+  serviceId             String                @map("service_id") @db.Uuid
+  groupBookingId        String?               @map("group_booking_id") @db.Uuid
+  estimatedQuantity     Decimal               @map("estimated_quantity") @db.Decimal(10, 4)
+  estimatedDurationMins Int                   @map("estimated_duration_mins")
+  setupMinutes          Int                   @default(15) @map("setup_minutes")
+  travelBeforeMinutes   Int                   @default(0) @map("travel_before_minutes")
+  travelAfterMinutes    Int                   @default(0) @map("travel_after_minutes")
+  requestedStart        DateTime              @map("requested_start") @db.Timestamptz(6)
+  requestedEnd          DateTime              @map("requested_end") @db.Timestamptz(6)
+  originalRequestAt     DateTime              @default(now()) @map("original_request_at") @db.Timestamptz(6)
+  actualCompletedAt     DateTime?             @map("actual_completed_at") @db.Timestamptz(6)
+  cancellationReason    String?               @map("cancellation_reason")
+  notes                 String?
+  idempotencyKey        String?               @unique @map("idempotency_key") @db.VarChar(120)
+  createdByUserId       String?               @map("created_by_user_id") @db.VarChar(100)
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  farmer                Farmer                @relation(fields: [farmerId], references: [id])
+  field                 Field                 @relation(fields: [fieldId], references: [id])
+  service               RentalService         @relation(fields: [serviceId], references: [id])
+  groupBooking          GroupBooking?         @relation(fields: [groupBookingId], references: [id])
+  sourceInquiry         Inquiry?              @relation("InquiryToBooking")
+  rateSnapshot          BookingRateSnapshot?
+  allocations           ResourceAllocation[]
+  queueEntry            BookingQueue?
+  rescheduleHistory     RescheduleHistory[]
+  linkedFrom            LinkedBooking[]       @relation("SourceBooking")
+  linkedAsChild         LinkedBooking?        @relation("ChildBooking")
+  jobHandoff            ExtJobHandoff?
+
+  @@index([status, requestedStart])
+  @@index([farmerId])
+  @@index([fieldId])
+  @@index([groupBookingId])
+  @@index([originalRequestAt])
+  @@map("bookings")
+}
+
+model BookingRateSnapshot {
+  id                  String        @id @default(uuid()) @db.Uuid
+  bookingId           String        @unique @map("booking_id") @db.Uuid
+  serviceId           String        @map("service_id") @db.Uuid
+  billingUnit         ServiceBillingUnit @map("billing_unit")
+  appliedRate         Decimal       @map("applied_rate") @db.Decimal(12, 2)
+  rateSource          String        @map("rate_source") @db.VarChar(40) // STANDARD | GROUP_AGREEMENT
+  groupRateId         String?       @map("group_rate_id") @db.Uuid
+  includesOperator    Boolean       @map("includes_operator")
+  includesFuel        Boolean       @map("includes_fuel")
+  estimatedAmount     Decimal       @map("estimated_amount") @db.Decimal(12, 2)
+  capturedAt          DateTime      @default(now()) @map("captured_at") @db.Timestamptz(6)
+
+  booking             Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  service             RentalService @relation(fields: [serviceId], references: [id])
+
+  @@map("booking_rate_snapshots")
+}
+
+model Operator {
+  id                String          @id @default(uuid()) @db.Uuid
+  code              String          @unique @db.VarChar(32)
+  externalStaffId   String          @unique @map("external_staff_id") @db.VarChar(100)
+  fullName          String          @map("full_name") @db.VarChar(160)
+  phone             String          @db.VarChar(20)
+  homeVillageId     String?         @map("home_village_id") @db.Uuid
+  workingDays       Int[]           @default([1, 2, 3, 4, 5, 6]) @map("working_days") // 0=Sun..6=Sat
+  isActive          Boolean         @default(true) @map("is_active")
+  notes             String?
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  skills            OperatorSkill[]
+  shifts            OperatorShift[]
+  leaves            OperatorLeave[]
+
+  @@index([isActive])
+  @@map("operators")
+}
+
+model OperatorSkill {
+  id                String       @id @default(uuid()) @db.Uuid
+  operatorId        String       @map("operator_id") @db.Uuid
+  resourceKind      ResourceKind @map("resource_kind")
+  proficiencyLevel  String       @default("QUALIFIED") @map("proficiency_level") @db.VarChar(40)
+  certifiedAt       DateTime?    @map("certified_at") @db.Timestamptz(6)
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  operator          Operator     @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+
+  @@unique([operatorId, resourceKind])
+  @@map("operator_skills")
+}
+
+model OperatorShift {
+  id          String   @id @default(uuid()) @db.Uuid
+  operatorId  String   @map("operator_id") @db.Uuid
+  shiftName   String   @map("shift_name") @db.VarChar(60)
+  dayOfWeek   Int?     @map("day_of_week") // null = applies to operator workingDays
+  startTime   String   @map("start_time") @db.VarChar(5) // HH:mm in Asia/Kolkata
+  endTime     String   @map("end_time") @db.VarChar(5)   // HH:mm in Asia/Kolkata
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  operator    Operator @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+
+  @@index([operatorId, isActive])
+  @@map("operator_shifts")
+}
+
+model OperatorLeave {
+  id               String      @id @default(uuid()) @db.Uuid
+  operatorId       String      @map("operator_id") @db.Uuid
+  startTime        DateTime    @map("start_time") @db.Timestamptz(6)
+  endTime          DateTime    @map("end_time") @db.Timestamptz(6)
+  reason           String
+  status           LeaveStatus @default(PENDING)
+  approvedByUserId String?     @map("approved_by_user_id") @db.VarChar(100)
+  approvedAt       DateTime?   @map("approved_at") @db.Timestamptz(6)
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  operator         Operator    @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+
+  @@index([operatorId, status, startTime, endTime])
+  @@map("operator_leaves")
+}
+
+// Authoritative concurrency-controlled reservation table.
+// PostgreSQL btree_gist EXCLUDE constraint added in migration SQL prevents
+// overlapping ACTIVE rows for the same (resource_type, resource_id) with [start_time, end_time).
+model ResourceAllocation {
+  id             String                 @id @default(uuid()) @db.Uuid
+  resourceType   AllocationResourceType @map("resource_type")
+  resourceId     String                 @map("resource_id") @db.Uuid
+  resourceLabel  String?                @map("resource_label") @db.VarChar(160)
+  resourceKind   ResourceKind?          @map("resource_kind")
+  allocationType AllocationType         @default(BOOKING) @map("allocation_type")
+  bookingId      String?                @map("booking_id") @db.Uuid
+  referenceId    String?                @map("reference_id") @db.VarChar(100) // leaveId, breakdownId, maintenanceId
+  startTime      DateTime               @map("start_time") @db.Timestamptz(6)
+  endTime        DateTime               @map("end_time") @db.Timestamptz(6)
+  status         ResourceAllocationStatus @default(ACTIVE)
+  notes          String?
+  createdAt      DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  booking        Booking?               @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  @@index([resourceType, resourceId, status, startTime, endTime])
+  @@index([bookingId])
+  @@map("resource_allocations")
+}
+
+model BookingQueue {
+  id                  String      @id @default(uuid()) @db.Uuid
+  bookingId           String      @unique @map("booking_id") @db.Uuid
+  originalRequestAt   DateTime    @map("original_request_at") @db.Timestamptz(6)
+  queuePosition       Int         @map("queue_position")
+  priorityScore       Int         @default(0) @map("priority_score") // Higher only via authorized override
+  status              QueueStatus @default(QUEUED)
+  waitlistReason      String?     @map("waitlist_reason")
+  priorityOverrideBy  String?     @map("priority_override_by") @db.VarChar(100)
+  priorityOverrideAt  DateTime?   @map("priority_override_at") @db.Timestamptz(6)
+  overrideReason      String?     @map("override_reason")
+  alternativeSlots    Json?       @map("alternative_slots")
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  booking             Booking     @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([status, priorityScore, originalRequestAt])
+  @@map("booking_queue")
+}
+
+model VillageTravelTime {
+  id                   String   @id @default(uuid()) @db.Uuid
+  originVillageId      String   @map("origin_village_id") @db.Uuid
+  destinationVillageId String   @map("destination_village_id") @db.Uuid
+  durationMinutes      Int      @map("duration_minutes")
+  distanceKm           Decimal? @map("distance_km") @db.Decimal(8, 2)
+  notes                String?
+  isConfirmed          Boolean  @default(true) @map("is_confirmed")
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  originVillage        Village  @relation("OriginVillage", fields: [originVillageId], references: [id])
+  destinationVillage   Village  @relation("DestinationVillage", fields: [destinationVillageId], references: [id])
+
+  @@unique([originVillageId, destinationVillageId])
+  @@map("village_travel_times")
+}
+
+model WeatherRecord {
+  id                  String             @id @default(uuid()) @db.Uuid
+  code                String             @unique @db.VarChar(32)
+  villageId           String             @map("village_id") @db.Uuid
+  recordedDate        DateTime           @map("recorded_date") @db.Timestamptz(6)
+  rainfallMm          Decimal            @map("rainfall_mm") @db.Decimal(8, 2)
+  thresholdMm         Decimal            @default(100) @map("threshold_mm") @db.Decimal(8, 2)
+  cropType            String?            @map("crop_type") @db.VarChar(100)
+  condition           String             @db.VarChar(80)
+  impactLevel         WeatherImpactLevel @default(NONE) @map("impact_level")
+  affectedFrom        DateTime?          @map("affected_from") @db.Timestamptz(6)
+  affectedTo          DateTime?          @map("affected_to") @db.Timestamptz(6)
+  notes               String?
+  recordedByUserId    String?            @map("recorded_by_user_id") @db.VarChar(100)
+  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  village             Village            @relation(fields: [villageId], references: [id])
+
+  @@index([villageId, recordedDate])
+  @@map("weather_records")
+}
+
+model RescheduleHistory {
+  id                String            @id @default(uuid()) @db.Uuid
+  bookingId         String            @map("booking_id") @db.Uuid
+  trigger           RescheduleTrigger
+  previousStart     DateTime          @map("previous_start") @db.Timestamptz(6)
+  previousEnd       DateTime          @map("previous_end") @db.Timestamptz(6)
+  newStart          DateTime?         @map("new_start") @db.Timestamptz(6)
+  newEnd            DateTime?         @map("new_end") @db.Timestamptz(6)
+  preservedPriority Boolean           @default(true) @map("preserved_priority")
+  preservedRate     Boolean           @default(true) @map("preserved_rate")
+  referenceId       String?           @map("reference_id") @db.VarChar(100) // weatherRecordId / breakdownId / leaveId
+  reason            String
+  performedByUserId String?           @map("performed_by_user_id") @db.VarChar(100)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  booking           Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@map("reschedule_history")
+}
+
+model LinkedBooking {
+  id                    String              @id @default(uuid()) @db.Uuid
+  code                  String              @unique @db.VarChar(32)
+  sourceBookingId       String              @map("source_booking_id") @db.Uuid
+  childBookingId        String?             @unique @map("child_booking_id") @db.Uuid
+  linkType              LinkedBookingType   @default(STRAW_REAPER_AFTER_HARVEST) @map("link_type")
+  actualHarvestedAcres  Decimal             @map("actual_harvested_acres") @db.Decimal(10, 4)
+  status                LinkedBookingStatus @default(PENDING)
+  reason                String?
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  sourceBooking         Booking             @relation("SourceBooking", fields: [sourceBookingId], references: [id], onDelete: Cascade)
+  childBooking          Booking?            @relation("ChildBooking", fields: [childBookingId], references: [id], onDelete: SetNull)
+
+  @@unique([sourceBookingId, linkType])
+  @@map("linked_bookings")
+}
+
+// ============================================================================
+// INTEGRATION CONTRACT / DEV ADAPTER TABLES (clearly prefixed ext_)
+// Replace with Daksh / Rohit / Ritesh authoritative tables when merged.
+// ============================================================================
+
+model ExtEquipmentRef {
+  id                String          @id @default(uuid()) @db.Uuid
+  code              String          @unique @db.VarChar(32)
+  name              String          @db.VarChar(120)
+  resourceKind      ResourceKind    @map("resource_kind")
+  compatibilityTag  String?         @map("compatibility_tag") @db.VarChar(60)
+  homeVillageId     String?         @map("home_village_id") @db.Uuid
+  status            EquipmentStatus @default(AVAILABLE)
+  engineHours       Decimal         @default(0) @map("engine_hours") @db.Decimal(10, 2)
+  isActive          Boolean         @default(true) @map("is_active")
+  sourceOwner       String          @default("ROHIT_DEV_ADAPTER") @map("source_owner") @db.VarChar(40)
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  breakdownEvents   ExtBreakdownEvent[]
+
+  @@index([resourceKind, status])
+  @@map("ext_equipment_refs")
+}
+
+model ExtBreakdownEvent {
+  id                String          @id @default(uuid()) @db.Uuid
+  equipmentId       String          @map("equipment_id") @db.Uuid
+  eventType         String          @map("event_type") @db.VarChar(30) // BREAKDOWN | MAINTENANCE
+  severity          String          @default("HIGH") @db.VarChar(30)
+  description       String
+  reportedAt        DateTime        @default(now()) @map("reported_at") @db.Timestamptz(6)
+  blockedUntil      DateTime        @map("blocked_until") @db.Timestamptz(6)
+  isResolved        Boolean         @default(false) @map("is_resolved")
+  resolvedAt        DateTime?       @map("resolved_at") @db.Timestamptz(6)
+  sourceOwner       String          @default("ROHIT_DEV_ADAPTER") @map("source_owner") @db.VarChar(40)
+
+  equipment         ExtEquipmentRef @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+
+  @@index([equipmentId, isResolved])
+  @@map("ext_breakdown_events")
+}
+
+model ExtJobHandoff {
+  id                    String    @id @default(uuid()) @db.Uuid
+  bookingId             String    @unique @map("booking_id") @db.Uuid
+  jobCode               String    @unique @map("job_code") @db.VarChar(32)
+  farmerId              String    @map("farmer_id") @db.Uuid
+  fieldId               String    @map("field_id") @db.Uuid
+  operatorId            String?   @map("operator_id") @db.Uuid
+  assignedEquipmentIds  Json      @map("assigned_equipment_ids")
+  scheduledStart        DateTime  @map("scheduled_start") @db.Timestamptz(6)
+  scheduledEnd          DateTime  @map("scheduled_end") @db.Timestamptz(6)
+  serviceId             String    @map("service_id") @db.Uuid
+  estimatedQuantity     Decimal   @map("estimated_quantity") @db.Decimal(10, 4)
+  accessInstructions    String?   @map("access_instructions")
+  rateSnapshot          Json?     @map("rate_snapshot")
+  status                String    @default("ASSIGNED") @db.VarChar(40) // ASSIGNED | IN_PROGRESS | INTERRUPTED | COMPLETED | CANCELLED
+  actualAcres           Decimal?  @map("actual_acres") @db.Decimal(10, 4)
+  actualHours           Decimal?  @map("actual_hours") @db.Decimal(8, 2)
+  completionEventId     String?   @unique @map("completion_event_id") @db.VarChar(120)
+  completedAt           DateTime? @map("completed_at") @db.Timestamptz(6)
+  interruptionReason    String?   @map("interruption_reason")
+  sourceOwner           String    @default("RITESH_DEV_ADAPTER") @map("source_owner") @db.VarChar(40)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  booking               Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("ext_job_handoffs")
+}
