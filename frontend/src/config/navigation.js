@@ -257,6 +257,18 @@ export const NAV_GROUPS = [
         permissions: ['operator:jobs:read'],
       },
       {
+        label: 'Working Hours',
+        to: '/operator/work-hours',
+        icon: ClipboardList,
+        permissions: ['operator:jobs:read'],
+      },
+      {
+        label: 'Operator Alerts',
+        to: '/operator/notifications',
+        icon: Bell,
+        permissions: ['operator:jobs:read'],
+      },
+      {
         label: 'My Profile',
         to: '/operator/profile',
         icon: UserCheck,
