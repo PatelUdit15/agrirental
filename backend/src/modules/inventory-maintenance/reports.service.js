@@ -2,6 +2,112 @@ import { prisma } from '../../config/db.js';
 import { moneyNum as toMoneyNumber } from '../../shared/decimal.js';
 import { computeMaintenanceStatus } from './equipment.service.js';
 import * as schedulingAdapter from './adapters/schedulingAdapter.js';
+import { getFuelSummaryByGroup } from './fuel.service.js';
+
+function getDateRangeFilter(query = {}) {
+  const { period, from, to } = query;
+  const now = new Date();
+  if (from || to) {
+    return {
+      ...(from ? { gte: new Date(from) } : {}),
+      ...(to ? { lte: new Date(to) } : {}),
+    };
+  }
+  if (period === 'today') {
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    return { gte: start };
+  }
+  if (period === 'week') return { gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) };
+  if (period === 'month') return { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) };
+  if (period === 'season') return { gte: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) };
+  return null;
+}
+
+async function getSeasonalReadiness(season = 'kharif') {
+  const [equipment, schedules, openRepairs, waitingParts, spareParts, pendingPos] = await Promise.all([
+    prisma.equipment.findMany({
+      where: { isActive: true, condition: { not: 'RETIRED' } },
+      include: { equipmentType: true },
+      orderBy: { equipmentCode: 'asc' },
+    }),
+    prisma.maintenanceSchedule.findMany({ where: { isActive: true }, include: { equipment: true } }),
+    prisma.repairTask.findMany({
+      where: { status: { not: 'CLOSED' } },
+      include: { breakdownReport: { include: { equipment: true } } },
+    }),
+    prisma.repairTask.findMany({
+      where: { status: 'WAITING_FOR_PARTS' },
+      include: { breakdownReport: { include: { equipment: true } } },
+    }),
+    prisma.sparePart.findMany({ where: { isActive: true }, include: { supplier: true } }),
+    prisma.purchaseOrder.findMany({
+      where: { status: { in: ['ORDERED', 'PARTIALLY_RECEIVED'] } },
+      include: { supplier: true, items: { include: { sparePart: true } } },
+    }),
+  ]);
+
+  const computedScheds = schedules.map((s) => ({
+    ...s,
+    ...computeMaintenanceStatus(s.equipment.currentEngineHours, s.lastServiceHours, s.intervalHours, s.upcomingThreshold),
+  }));
+  const overdueEquipmentIds = new Set(
+    computedScheds.filter((s) => s.status === 'OVERDUE' || s.status === 'DUE').map((s) => s.equipmentId)
+  );
+  const readyEquipment = equipment.filter((e) => e.condition === 'ACTIVE' && !overdueEquipmentIds.has(e.id));
+  const criticalShortages = spareParts.filter((p) => toMoneyNumber(p.currentStock) <= toMoneyNumber(p.minStock));
+  const readinessScore = equipment.length ? Math.round((readyEquipment.length / equipment.length) * 100) : 0;
+
+  return {
+    season,
+    snapshotAt: new Date().toISOString(),
+    formula: 'readinessScore = round((readyActiveAndNotOverdue / totalNonRetiredEquipment) * 100)',
+    readinessScore,
+    summary: {
+      totalOperationalFleet: equipment.length,
+      readyForSeason: readyEquipment.length,
+      upcomingMaintenance: computedScheds.filter((s) => s.status === 'UPCOMING').length,
+      overdueMaintenance: computedScheds.filter((s) => s.status === 'OVERDUE' || s.status === 'DUE').length,
+      brokenEquipment: equipment.filter((e) => e.condition === 'BREAKDOWN').length,
+      underMaintenance: equipment.filter((e) => e.condition === 'UNDER_MAINTENANCE').length,
+      pendingRepairs: openRepairs.length,
+      repairsWaitingForParts: waitingParts.length,
+      criticalSpareShortages: criticalShortages.length,
+      pendingPurchaseOrders: pendingPos.length,
+    },
+    overdueMaintenanceItems: computedScheds
+      .filter((s) => s.status === 'OVERDUE' || s.status === 'DUE')
+      .map((s) => ({
+        scheduleCode: s.scheduleCode,
+        equipmentCode: s.equipment.equipmentCode,
+        equipmentName: s.equipment.name,
+        title: s.title,
+        currentHours: toMoneyNumber(s.equipment.currentEngineHours),
+        nextDueHours: s.nextDueHours,
+        overdueHours: s.overdueHours,
+      })),
+    waitingForPartsRepairs: waitingParts.map((r) => ({
+      repairCode: r.repairCode,
+      equipmentCode: r.breakdownReport?.equipment?.equipmentCode,
+      requiredPartsNote: r.requiredPartsNote,
+    })),
+    criticalShortages: criticalShortages.map((p) => ({
+      partCode: p.partCode,
+      name: p.name,
+      currentStock: toMoneyNumber(p.currentStock),
+      minStock: toMoneyNumber(p.minStock),
+      reorderQuantity: toMoneyNumber(p.reorderQuantity),
+      unit: p.unit,
+      supplier: p.supplier?.name || null,
+    })),
+    pendingPurchaseOrders: pendingPos.map((po) => ({
+      poCode: po.poCode,
+      supplier: po.supplier?.name,
+      status: po.status,
+      expectedDate: po.expectedDate,
+      totalAmount: toMoneyNumber(po.totalAmount),
+    })),
+  };
+}
 
 async function getInventoryDashboard() {
   const now = new Date();
@@ -139,23 +245,39 @@ async function getMechanicDashboard() {
   };
 }
 
-// Supports the 13 required Inventory & Maintenance reports (rohit.md §18)
-async function getReport(reportType) {
+// Supports ALL 19 required Inventory & Maintenance reports (Phase 2 §24)
+async function getReport(reportType, query = {}) {
+  const dateFilter = getDateRangeFilter(query);
+
   switch (reportType) {
+    case 'equipment-inventory':
     case 'equipment-condition':
       return prisma.equipment.findMany({
-        where: { isActive: true },
+        where: {
+          ...(query.category ? { category: query.category } : {}),
+          ...(query.condition ? { condition: query.condition } : {}),
+        },
         include: { equipmentType: true },
         orderBy: [{ condition: 'asc' }, { equipmentCode: 'asc' }],
       });
+    case 'equipment-service-history':
+      return prisma.maintenanceRecord.findMany({
+        where: dateFilter ? { createdAt: dateFilter } : undefined,
+        include: { equipment: { select: { equipmentCode: true, name: true } } },
+        orderBy: { createdAt: 'desc' },
+      });
     case 'equipment-usage':
+    case 'engine-hour-history':
       return prisma.equipmentMeterHistory.findMany({
+        where: dateFilter ? { recordedAt: dateFilter } : undefined,
         include: { equipment: { select: { equipmentCode: true, name: true } } },
         orderBy: { recordedAt: 'desc' },
-        take: 200,
+        take: 300,
       });
     case 'maintenance-due':
-    case 'overdue-service': {
+    case 'upcoming-maintenance':
+    case 'overdue-service':
+    case 'overdue-maintenance': {
       const scheds = await prisma.maintenanceSchedule.findMany({
         where: { isActive: true },
         include: { equipment: true },
@@ -163,34 +285,58 @@ async function getReport(reportType) {
       return scheds
         .map((s) => ({
           ...s,
+          currentEngineHours: toMoneyNumber(s.equipment.currentEngineHours),
           ...computeMaintenanceStatus(s.equipment.currentEngineHours, s.lastServiceHours, s.intervalHours, s.upcomingThreshold),
         }))
         .filter((s) =>
-          reportType === 'overdue-service' ? s.status === 'OVERDUE' : ['UPCOMING', 'DUE', 'OVERDUE'].includes(s.status)
+          reportType.includes('overdue') ? s.status === 'OVERDUE' || s.status === 'DUE' : ['UPCOMING', 'DUE', 'OVERDUE'].includes(s.status)
         );
     }
+    case 'breakdown-history':
+      return prisma.breakdownReport.findMany({
+        where: dateFilter ? { reportedAt: dateFilter } : undefined,
+        include: { equipment: { select: { equipmentCode: true, name: true } }, repairTask: true },
+        orderBy: { reportedAt: 'desc' },
+      });
     case 'breakdown-frequency':
       return prisma.breakdownReport.groupBy({
         by: ['equipmentId'],
         _count: { id: true },
       });
+    case 'repair-history':
     case 'repair-cost':
       return prisma.repairTask.findMany({
+        where: dateFilter ? { createdAt: dateFilter } : undefined,
         include: { breakdownReport: { include: { equipment: { select: { equipmentCode: true, name: true } } } } },
         orderBy: { totalCost: 'desc' },
       });
+    case 'fuel-logs':
     case 'fuel-filling':
       return prisma.fuelLog.findMany({
-        where: { status: 'RECORDED' },
+        where: { status: 'RECORDED', ...(dateFilter ? { filledAt: dateFilter } : {}) },
         include: { equipment: { select: { equipmentCode: true, name: true } } },
         orderBy: { filledAt: 'desc' },
       });
+    case 'machine-fuel-expenses':
+      return getFuelSummaryByGroup('equipment');
     case 'tool-rental-history':
+    case 'active-tool-rentals':
     case 'tool-custody':
       return prisma.toolRental.findMany({
-        where: reportType === 'tool-custody' ? { status: { in: ['CHECKED_OUT', 'OVERDUE'] } } : undefined,
+        where:
+          reportType === 'tool-custody' || reportType === 'active-tool-rentals'
+            ? { status: { in: ['CHECKED_OUT', 'OVERDUE'] } }
+            : dateFilter
+            ? { checkedOutAt: dateFilter }
+            : undefined,
         include: { equipment: true, deposit: true },
         orderBy: { checkedOutAt: 'desc' },
+      });
+    case 'tool-damage-history':
+      return prisma.toolInspection.findMany({
+        where: { damageFound: true, ...(dateFilter ? { inspectedAt: dateFilter } : {}) },
+        include: { toolRental: { include: { equipment: true } } },
+        orderBy: { inspectedAt: 'desc' },
       });
     case 'overdue-tools':
       return prisma.toolRental.findMany({
@@ -200,6 +346,7 @@ async function getReport(reportType) {
       });
     case 'deposit-settlement':
       return prisma.depositSettlement.findMany({
+        where: dateFilter ? { settledAt: dateFilter } : undefined,
         include: { deposit: { include: { toolRental: { include: { equipment: true } } } } },
         orderBy: { settledAt: 'desc' },
       });
@@ -214,11 +361,24 @@ async function getReport(reportType) {
         ? parts.filter((p) => toMoneyNumber(p.currentStock) <= toMoneyNumber(p.minStock))
         : parts;
     }
+    case 'stock-movements':
+      return prisma.stockMovement.findMany({
+        where: dateFilter ? { performedAt: dateFilter } : undefined,
+        include: { sparePart: { select: { partCode: true, name: true, unit: true } } },
+        orderBy: { performedAt: 'desc' },
+      });
+    case 'supplier-purchases':
+      return prisma.purchaseOrder.findMany({
+        where: dateFilter ? { createdAt: dateFilter } : undefined,
+        include: { supplier: true, items: { include: { sparePart: true } } },
+        orderBy: { createdAt: 'desc' },
+      });
+    case 'seasonal-readiness':
+      return getSeasonalReadiness(query.season || 'kharif');
     default:
       return null;
   }
 }
 
-
-export { getInventoryDashboard, getMechanicDashboard, getReport };
+export { getInventoryDashboard, getMechanicDashboard, getSeasonalReadiness, getReport };
 

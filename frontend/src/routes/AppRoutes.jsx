@@ -60,6 +60,7 @@ import {
   SuppliersPage,
   PurchaseOrdersPage,
 } from '../pages/inventory/InventoryPages.jsx';
+import { SeasonalReadinessPage, InventoryReportsPage } from '../pages/inventory/SeasonalReadinessAndReportsPages.jsx';
 import {
   MechanicDashboardPage,
   MaintenanceSchedulesPage,
@@ -364,6 +365,8 @@ export function AppRoutes() {
       <Route path="/stock-movements" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><StockMovementsPage /></ProtectedShell>} />
       <Route path="/suppliers" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><SuppliersPage /></ProtectedShell>} />
       <Route path="/purchase-orders" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><PurchaseOrdersPage /></ProtectedShell>} />
+      <Route path="/seasonal-readiness" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><SeasonalReadinessPage /></ProtectedShell>} />
+      <Route path="/inventory/reports" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><InventoryReportsPage /></ProtectedShell>} />
       <Route path="/mechanic/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MechanicDashboardPage /></ProtectedShell>} />
       <Route path="/mechanic/repairs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><RepairsListPage /></ProtectedShell>} />
       <Route path="/mechanic/repairs/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><RepairDetailPage /></ProtectedShell>} />

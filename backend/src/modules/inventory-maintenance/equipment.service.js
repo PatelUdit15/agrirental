@@ -457,6 +457,72 @@ async function recordMeterReading(equipmentId, payload, user, req) {
   return result;
 }
 
+// Backend compatibility validation exposed to Udit's scheduling engine
+async function validateEquipmentCompatibility({ primaryEquipmentId, attachmentEquipmentId }) {
+  const [primary, attachment] = await Promise.all([
+    prisma.equipment.findUnique({ where: { id: primaryEquipmentId }, include: { equipmentType: true } }),
+    prisma.equipment.findUnique({ where: { id: attachmentEquipmentId }, include: { equipmentType: true } }),
+  ]);
+  if (!primary) throw errors.notFound('Primary equipment not found');
+  if (!attachment) throw errors.notFound('Attachment equipment not found');
+
+  const reasons = [];
+  if (primary.condition !== 'ACTIVE') reasons.push(`Primary ${primary.equipmentCode} is ${primary.condition}`);
+  if (attachment.condition !== 'ACTIVE') reasons.push(`Attachment ${attachment.equipmentCode} is ${attachment.condition}`);
+
+  const rule = await prisma.equipmentCompatibility.findFirst({
+    where: {
+      primaryTypeId: primary.equipmentTypeId,
+      attachmentTypeId: attachment.equipmentTypeId,
+      isActive: true,
+    },
+  });
+  if (!rule) {
+    reasons.push(
+      `Incompatible combination: ${primary.equipmentType?.name} cannot operate ${attachment.equipmentType?.name}`
+    );
+  }
+
+  return {
+    compatible: reasons.length === 0,
+    reasons,
+    primary: { id: primary.id, equipmentCode: primary.equipmentCode, condition: primary.condition },
+    attachment: { id: attachment.id, equipmentCode: attachment.equipmentCode, condition: attachment.condition },
+  };
+}
+
+// Time-based availability combining condition + Udit resource_allocations + active tool custody
+async function getEquipmentTimeAvailability({ equipmentId, startTime, endTime }) {
+  const eq = await prisma.equipment.findUnique({ where: { id: equipmentId }, include: { equipmentType: true } });
+  if (!eq) throw errors.notFound('Equipment not found');
+
+  if (eq.condition !== 'ACTIVE') {
+    return { available: false, status: eq.condition, reasons: [`Equipment condition is ${eq.condition}`] };
+  }
+  if (eq.category === 'PORTABLE_TOOL') {
+    const active = await prisma.toolRental.findFirst({
+      where: { equipmentId, status: { in: ['CHECKED_OUT', 'OVERDUE'] } },
+    });
+    if (active) {
+      return {
+        available: false,
+        status: active.status,
+        reasons: [`Tool is currently checked out under ${active.rentalCode} to ${active.farmerNameSnapshot}`],
+      };
+    }
+  }
+  const overlap = await schedulingAdapter.checkBookingOverlap({ equipmentId, startTime, endTime });
+  if (overlap.hasOverlap) {
+    return {
+      available: false,
+      status: 'RESERVED',
+      reasons: [`Overlaps ${overlap.conflictingBookings.length} active allocation(s) in scheduling engine`],
+      conflictingBookings: overlap.conflictingBookings,
+    };
+  }
+  return { available: true, status: 'AVAILABLE', reasons: [], schedulingSimulated: overlap.isSimulated };
+}
+
 // Public contract for Udit's scheduling engine
 async function getSchedulingFleetContract() {
   const [equipment, compatibilities] = await Promise.all([
@@ -473,6 +539,22 @@ async function getSchedulingFleetContract() {
   return { equipment, compatibilities };
 }
 
-
-export { computeMaintenanceStatus, listEquipmentTypes, createEquipmentType, updateEquipmentType, listEquipment, getEquipmentById, createEquipment, updateEquipment, updateEquipmentCondition, listCompatibilities, createCompatibility, deleteCompatibility, recordMeterReading, getSchedulingFleetContract };
+export {
+  computeMaintenanceStatus,
+  listEquipmentTypes,
+  createEquipmentType,
+  updateEquipmentType,
+  listEquipment,
+  getEquipmentById,
+  createEquipment,
+  updateEquipment,
+  updateEquipmentCondition,
+  listCompatibilities,
+  createCompatibility,
+  deleteCompatibility,
+  recordMeterReading,
+  validateEquipmentCompatibility,
+  getEquipmentTimeAvailability,
+  getSchedulingFleetContract,
+};
 

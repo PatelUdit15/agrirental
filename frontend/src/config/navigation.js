@@ -31,6 +31,7 @@ import {
   ArrowLeftRight,
   Truck,
   ShoppingCart,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 /**
@@ -212,6 +213,8 @@ export const NAV_GROUPS = [
       { label: 'Stock Movements', to: '/stock-movements', icon: ArrowLeftRight, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
       { label: 'Suppliers', to: '/suppliers', icon: Truck, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
       { label: 'Purchase Orders', to: '/purchase-orders', icon: ShoppingCart, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Seasonal Readiness', to: '/seasonal-readiness', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Inventory Reports', to: '/inventory/reports', icon: FileSpreadsheet, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
     ],
   },
   {

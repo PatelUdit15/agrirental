@@ -37,15 +37,18 @@ function calculateSettlementAmounts({
   lateDailyRate,
   securityDeposit,
   approvedDamageCharge = 0,
+  previouslyPaidAmount = 0,
 }) {
   const plannedRentalCharge = Number((plannedDays * dailyRate).toFixed(2));
   const lateRentalCharge = Number((lateDays * lateDailyRate).toFixed(2));
   const damageCharge = Number(Number(approvedDamageCharge || 0).toFixed(2));
   const depositHeld = Number(Number(securityDeposit || 0).toFixed(2));
+  const alreadyPaid = Number(Number(previouslyPaidAmount || 0).toFixed(2));
   const depositDeduction = Number(Math.min(depositHeld, damageCharge).toFixed(2));
   const depositRefund = Number((depositHeld - depositDeduction).toFixed(2));
   const remainingDamageDue = Number(Math.max(0, damageCharge - depositHeld).toFixed(2));
   const totalRentalAndLate = Number((plannedRentalCharge + lateRentalCharge).toFixed(2));
+  const remainingRentalPayable = Number(Math.max(0, totalRentalAndLate - alreadyPaid).toFixed(2));
   const totalPayableCharge = Number((totalRentalAndLate + damageCharge).toFixed(2));
 
   return {
@@ -55,9 +58,34 @@ function calculateSettlementAmounts({
     depositDeduction,
     depositRefund,
     remainingDamageDue,
+    previouslyPaidAmount: alreadyPaid,
+    remainingRentalPayable,
     totalRentalAndLate,
     totalPayableCharge,
   };
+}
+
+// Equipment-specific inspection checklist templates (Phase 2 §7)
+const DEFAULT_CHECKLISTS = {
+  BATTERY_SPRAYER: {
+    tankCondition: 'OK',
+    batteryCondition: 'OK',
+    sprayNozzle: 'OK',
+    pipeCondition: 'OK',
+    leakage: 'NONE',
+    motorOperation: 'OK',
+  },
+  WATER_PUMP: {
+    motorCondition: 'OK',
+    pipeCondition: 'OK',
+    leakage: 'NONE',
+    physicalDamage: 'NONE',
+    operationalFunctionality: 'OK',
+  },
+};
+
+function getChecklistTemplateForType(typeCode) {
+  return DEFAULT_CHECKLISTS[typeCode] || { physicalCondition: 'OK', operationalFunctionality: 'OK' };
 }
 
 async function listTools(query = {}) {
@@ -169,6 +197,14 @@ async function checkoutTool(payload, user, req) {
     throw errors.badRequest('Expected return date cannot be before checkout date.');
   }
 
+  // Phase 2 §6 Mandatory Rule: Block checkout without required security deposit confirmation
+  if (payload.depositConfirmed === false) {
+    throw errors.unprocessable(
+      'Security deposit collection must be confirmed before checking out a portable tool.',
+      'DEPOSIT_CONFIRMATION_REQUIRED'
+    );
+  }
+
   // Resolve farmer via Udit's farmer service contract (or clearly labeled dev adapter)
   const farmerInfo = await farmerAdapter.getFarmerById(payload.farmerId);
   const farmerNameSnapshot = payload.farmerNameSnapshot || farmerInfo?.name;
@@ -243,6 +279,9 @@ async function checkoutTool(payload, user, req) {
         plannedRentalCharge: toDecimal(plannedRentalCharge),
         totalPayableCharge: toDecimal(plannedRentalCharge),
         status: 'CHECKED_OUT',
+        depositConfirmed: payload.depositConfirmed !== false,
+        depositPaymentRef: payload.depositPaymentRef || null,
+        farmerAcknowledged: Boolean(payload.farmerAcknowledged),
         checkedOutByUserId: user?.id || null,
         notes: payload.notes || null,
       },
@@ -254,7 +293,9 @@ async function checkoutTool(payload, user, req) {
         stage: 'CHECKOUT',
         conditionGrade: payload.conditionGrade || 'GOOD',
         conditionNotes: payload.conditionNotes || 'Checked out in working condition',
-        damageFound: false,
+        checklist: payload.checklist || {},
+        preExistingDamage: payload.preExistingDamage || null,
+        damageFound: Boolean(payload.preExistingDamage),
         damageAmount: toDecimal(0),
         photoUrls: payload.photoUrls || [],
         inspectedById: user?.id || null,
@@ -315,8 +356,17 @@ async function returnTool(id, payload, user, req) {
 
     const rental = await tx.toolRental.findUnique({
       where: { id },
-      include: { equipment: true, deposit: true },
+      include: { equipment: true, deposit: true, inspections: { where: { stage: 'CHECKOUT' }, take: 1 } },
     });
+    const checkoutInsp = rental.inspections?.[0] || null;
+
+    // Phase 2 §7: Damage charges require authorized approval
+    if (Number(payload.approvedDamageCharge || 0) > 0 && payload.damageApproved === false) {
+      throw errors.unprocessable(
+        'Damage charges require authorized approval before settling the deposit.',
+        'DAMAGE_APPROVAL_REQUIRED'
+      );
+    }
 
     const lateDays = Math.max(
       0,
@@ -330,6 +380,7 @@ async function returnTool(id, payload, user, req) {
       lateDailyRate: toMoneyNumber(rental.lateDailyRateSnapshot),
       securityDeposit: toMoneyNumber(rental.securityDepositAmount),
       approvedDamageCharge: payload.approvedDamageCharge || 0,
+      previouslyPaidAmount: payload.previouslyPaidAmount || 0,
     });
 
     const isDamaged =
@@ -345,6 +396,8 @@ async function returnTool(id, payload, user, req) {
         stage: 'RETURN',
         conditionGrade: payload.conditionGrade,
         conditionNotes: payload.conditionNotes || null,
+        checklist: payload.checklist || {},
+        preExistingDamage: checkoutInsp?.preExistingDamage || null,
         damageFound: isDamaged,
         damageAmount: toDecimal(calc.approvedDamageCharge),
         photoUrls: payload.photoUrls || [],
@@ -352,6 +405,9 @@ async function returnTool(id, payload, user, req) {
         inspectedAt: actualReturnAt,
       },
     });
+
+    // Refunds are NOT marked completed before Daksh Finance confirmation (Phase 2 §9)
+    const refundStatus = calc.depositRefund > 0 ? 'PENDING_FINANCE' : 'NOT_REQUIRED';
 
     const updatedRental = await tx.toolRental.update({
       where: { id },
@@ -364,6 +420,11 @@ async function returnTool(id, payload, user, req) {
         depositDeduction: toDecimal(calc.depositDeduction),
         depositRefund: toDecimal(calc.depositRefund),
         remainingDamageDue: toDecimal(calc.remainingDamageDue),
+        previouslyPaidAmount: toDecimal(calc.previouslyPaidAmount),
+        remainingRentalPayable: toDecimal(calc.remainingRentalPayable),
+        refundStatus,
+        damageApprovedById: calc.approvedDamageCharge > 0 ? user?.id || null : null,
+        damageApprovedAt: calc.approvedDamageCharge > 0 ? new Date() : null,
         status: 'RETURNED',
         returnApprovedForUse: !isDamaged || Boolean(payload.approveForReuse),
         returnedByUserId: user?.id || null,
@@ -630,5 +691,18 @@ async function settleDeposit(depositId, payload, user, req) {
 }
 
 
-export { calculateSettlementAmounts, listTools, listToolRentals, getToolRentalById, checkoutTool, returnTool, listOverdueRentals, sendOverdueReminder, updateFollowUp, listDeposits, settleDeposit };
+export {
+  calculateSettlementAmounts,
+  getChecklistTemplateForType,
+  listTools,
+  listToolRentals,
+  getToolRentalById,
+  checkoutTool,
+  returnTool,
+  listOverdueRentals,
+  sendOverdueReminder,
+  updateFollowUp,
+  listDeposits,
+  settleDeposit,
+};
 

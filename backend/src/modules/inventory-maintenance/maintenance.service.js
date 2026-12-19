@@ -10,6 +10,7 @@ import { computeMaintenanceStatus } from './equipment.service.js';
 import * as schedulingAdapter from './adapters/schedulingAdapter.js';
 import * as notificationAdapter from './adapters/notificationAdapter.js';
 import { recordAuditLog } from '../../middleware/audit.js';
+import { syncApprovedExpense } from './adapters/financeAdapter.js';
 const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req }) => recordAuditLog({ req, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
 
 // Strict repair lifecycle transitions from rohit.md §15
@@ -214,6 +215,8 @@ async function completeMaintenanceRecord(id, payload, user, req) {
       data: {
         status: 'COMPLETED',
         completedAt: new Date(),
+        safetyCheckApproved: Boolean(payload.safetyCheckApproved !== false),
+        safetyApprovedById: payload.safetyCheckApproved !== false ? user?.id || null : null,
         meterReadingAtService: toDecimal(serviceMeter),
         workPerformed: payload.workPerformed,
         labourCost: toDecimal(payload.labourCost || 0),
@@ -331,6 +334,7 @@ async function reportBreakdown(payload, user, req) {
         reportedByOperatorId: payload.reportedByOperatorId || null,
         reportedByName: payload.reportedByName || user?.name || 'Operator',
         description: payload.description,
+        breakdownCategory: payload.breakdownCategory || null,
         severity: payload.severity || 'HIGH',
         meterReadingAtBreak:
           payload.meterReadingAtBreak != null ? toDecimal(payload.meterReadingAtBreak) : eq.currentEngineHours,
@@ -440,6 +444,19 @@ async function updateRepairTask(id, payload, user, req) {
   });
   if (!existing) throw errors.notFound('Repair task not found');
 
+  // Phase 2 §16 / §29: Record-level authorization — a MECHANIC can only modify their assigned or unassigned repairs
+  if (
+    user?.role === 'MECHANIC' &&
+    existing.assignedMechanicId &&
+    existing.assignedMechanicId !== user.id &&
+    existing.assignedMechanicId !== user.employeeCode
+  ) {
+    throw errors.forbidden(
+      'You are not authorized to modify another mechanic\'s assigned repair record.',
+      'MECHANIC_RECORD_FORBIDDEN'
+    );
+  }
+
   if (payload.status && payload.status !== existing.status) {
     const allowed = ALLOWED_REPAIR_TRANSITIONS[existing.status] || [];
     if (!allowed.includes(payload.status)) {
@@ -462,7 +479,9 @@ async function updateRepairTask(id, payload, user, req) {
     .filter((m) => m.movementType === 'REPAIR_CONSUMPTION')
     .reduce((sum, m) => sum + toMoneyNumber(m.totalCost), 0);
   const labourCost = payload.labourCost != null ? Number(payload.labourCost) : toMoneyNumber(existing.labourCost);
-  const totalCost = Number((labourCost + partsCost).toFixed(2));
+  const externalRepairCost =
+    payload.externalRepairCost != null ? Number(payload.externalRepairCost) : toMoneyNumber(existing.externalRepairCost);
+  const totalCost = Number((labourCost + partsCost + externalRepairCost).toFixed(2));
 
   const updated = await prisma.$transaction(async (tx) => {
     const rep = await tx.repairTask.update({
@@ -472,11 +491,16 @@ async function updateRepairTask(id, payload, user, req) {
         assignedMechanicId: payload.assignedMechanicId ?? existing.assignedMechanicId,
         assignedMechanicName: payload.assignedMechanicName ?? existing.assignedMechanicName,
         diagnosis: payload.diagnosis ?? existing.diagnosis,
+        rootCause: payload.rootCause ?? existing.rootCause,
         workPerformed: payload.workPerformed ?? existing.workPerformed,
+        repairInstructions: payload.repairInstructions ?? existing.repairInstructions,
         requiredPartsNote: payload.requiredPartsNote ?? existing.requiredPartsNote,
+        labourHours: payload.labourHours != null ? toDecimal(payload.labourHours) : existing.labourHours,
         labourCost: toDecimal(labourCost),
         partsCost: toDecimal(partsCost),
+        externalRepairCost: toDecimal(externalRepairCost),
         totalCost: toDecimal(totalCost),
+        safetyInspectionResult: payload.safetyInspectionResult ?? existing.safetyInspectionResult,
         estimatedRepairHours:
           payload.estimatedRepairHours != null
             ? toDecimal(payload.estimatedRepairHours)
@@ -527,11 +551,31 @@ async function updateRepairTask(id, payload, user, req) {
   });
 
   if (nextStatus === 'CLOSED' && safetyApproved) {
+    // Release ONLY this repair's block (never unrelated maintenance/booking blocks!)
     await schedulingAdapter.releaseSchedulingBlock({
       blockRef: existing.breakdownReport.schedulingBlockRef,
       equipmentId: existing.equipmentId,
       reason: `Repair ${existing.repairCode} completed and safety-approved`,
     });
+
+    // Sync idempotent repair expense to Daksh's Finance module
+    if (totalCost > 0) {
+      const expenseSync = await syncApprovedExpense({
+        sourceModule: 'ROHIT_MAINTENANCE',
+        sourceRecordId: `repair:${id}`,
+        category: 'REPAIRS',
+        amount: totalCost,
+        equipment: existing.breakdownReport.equipment,
+        description: `Repair ${existing.repairCode} on ${existing.breakdownReport.equipment.equipmentCode}`,
+        req,
+      });
+      if (expenseSync.expenseId) {
+        await prisma.repairTask.update({
+          where: { id },
+          data: { expenseId: expenseSync.expenseId, expenseSyncedAt: new Date() },
+        });
+      }
+    }
 
     await notificationAdapter.sendNotification({
       eventType: 'EQUIPMENT_OPERATIONAL',

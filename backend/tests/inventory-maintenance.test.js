@@ -200,6 +200,7 @@ test('9. Duplicate fuel log deduplicated, decreasing meter blocked, unsafe repai
   assert.equal(f1.status, 201);
   assert.equal(f2.status, 200);
   assert.equal(f2.json.data.deduplicated, true);
+  await prisma.expense.deleteMany({ where: { sourceModule: 'ROHIT_FUEL', sourceRecordId: f1.json.data.fuelLog.id } });
   await prisma.fuelLog.delete({ where: { id: f1.json.data.fuelLog.id } });
 
   const eqCh = await api('/equipment?search=EQ-CH-001');
@@ -211,7 +212,7 @@ test('9. Duplicate fuel log deduplicated, decreasing meter blocked, unsafe repai
   const repRes = await api('/repairs');
   const badClose = await api(`/repairs/${repRes.json.data[0].id}`, {
     method: 'PATCH',
-    token: mechToken,
+    token: adminToken,
     body: { status: 'CLOSED', safetyCheckApproved: true },
   });
   assert.equal(badClose.status, 422);

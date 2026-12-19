@@ -137,6 +137,11 @@ export function ToolCheckoutPage() {
     securityDeposit: '1000',
     conditionGrade: 'GOOD',
     conditionNotes: 'Tank intact, working normally',
+    preExistingDamage: '',
+    depositConfirmed: true,
+    depositPaymentRef: '',
+    farmerAcknowledged: true,
+    checklist: { tankCondition: 'OK', batteryCondition: 'OK', sprayNozzle: 'OK', pipeCondition: 'OK', leakage: 'NONE', motorOperation: 'OK' },
   });
 
   const mut = useMutation({
@@ -184,6 +189,34 @@ export function ToolCheckoutPage() {
             <Input label="Security Deposit (₹)" type="number" required value={form.securityDeposit} onChange={(e) => setForm({ ...form, securityDeposit: e.target.value })} />
           </div>
           <Select label="Checkout Condition" value={form.conditionGrade} onChange={(e) => setForm({ ...form, conditionGrade: e.target.value })} options={[{ value: 'GOOD', label: 'Good' }, { value: 'MINOR_WEAR', label: 'Minor Wear' }]} />
+          <Input label="Pre-existing Damage (if any — will NOT be charged to farmer)" value={form.preExistingDamage} onChange={(e) => setForm({ ...form, preExistingDamage: e.target.value })} placeholder="Leave blank if undamaged" />
+          <div className="rounded-btn border border-border bg-app-bg p-3">
+            <div className="mb-2 text-[12px] font-semibold text-ink">Pre-Checkout Inspection Checklist</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {Object.entries(form.checklist).map(([key, val]) => (
+                <Select
+                  key={key}
+                  label={key.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}
+                  value={val}
+                  onChange={(e) => setForm({ ...form, checklist: { ...form.checklist, [key]: e.target.value } })}
+                  options={[{ value: 'OK', label: 'OK' }, { value: 'NONE', label: 'None / Clean' }, { value: 'MINOR_WEAR', label: 'Minor Wear' }, { value: 'ISSUE', label: 'Issue Noted' }]}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input label="Deposit Receipt / Payment Ref (Daksh Finance)" value={form.depositPaymentRef} onChange={(e) => setForm({ ...form, depositPaymentRef: e.target.value })} placeholder="e.g. DEP-RCPT-1001" />
+            <div className="flex flex-col justify-end gap-2 pb-1">
+              <label className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <input type="checkbox" checked={form.depositConfirmed} onChange={(e) => setForm({ ...form, depositConfirmed: e.target.checked })} className="h-4 w-4 accent-primary" />
+                Deposit collection verified (required)
+              </label>
+              <label className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <input type="checkbox" checked={form.farmerAcknowledged} onChange={(e) => setForm({ ...form, farmerAcknowledged: e.target.checked })} className="h-4 w-4 accent-primary" />
+                Farmer acknowledged terms & condition
+              </label>
+            </div>
+          </div>
           <Textarea label="Inspection Notes" value={form.conditionNotes} onChange={(e) => setForm({ ...form, conditionNotes: e.target.value })} />
           <div className="flex justify-end gap-2">
             <Link to="/tool-rentals"><Button variant="outline">Cancel</Button></Link>
@@ -207,6 +240,8 @@ export function ToolReturnPage() {
     conditionGrade: 'GOOD',
     damageFound: false,
     approvedDamageCharge: '0',
+    damageApproved: true,
+    previouslyPaidAmount: '0',
     conditionNotes: '',
   });
 
@@ -232,10 +267,13 @@ export function ToolReturnPage() {
   const lateDays = Math.max(0, Math.floor((retMs - dueMs) / (24 * 60 * 60 * 1000)));
   const lateCharge = lateDays * Number(r.lateDailyRateSnapshot);
   const damage = Number(form.approvedDamageCharge || 0);
+  const previouslyPaid = Number(form.previouslyPaidAmount || 0);
   const deposit = Number(r.securityDepositAmount);
   const deduction = Math.min(deposit, damage);
   const refund = deposit - deduction;
   const excessDamage = Math.max(0, damage - deposit);
+  const remainingRental = Math.max(0, Number(r.plannedRentalCharge) + lateCharge - previouslyPaid);
+  const checkoutInsp = r.inspections?.find((i) => i.stage === 'CHECKOUT');
 
   return (
     <div className="max-w-3xl">
@@ -271,6 +309,13 @@ export function ToolReturnPage() {
               ]}
             />
             <Input label="Approved Damage Charge (₹)" type="number" min="0" value={form.approvedDamageCharge} onChange={(e) => setForm({ ...form, approvedDamageCharge: e.target.value })} />
+            <Input label="Previously Paid Rental Amount (₹)" type="number" min="0" value={form.previouslyPaidAmount} onChange={(e) => setForm({ ...form, previouslyPaidAmount: e.target.value })} />
+            {damage > 0 && (
+              <label className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <input type="checkbox" checked={form.damageApproved} onChange={(e) => setForm({ ...form, damageApproved: e.target.checked })} className="h-4 w-4 accent-primary" />
+                Damage charge authorized for deposit deduction
+              </label>
+            )}
             <Textarea label="Inspection Notes" value={form.conditionNotes} onChange={(e) => setForm({ ...form, conditionNotes: e.target.value })} />
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => navigate('/tool-rentals')}>Cancel</Button>
@@ -288,7 +333,14 @@ export function ToolReturnPage() {
           <div className="flex justify-between border-t border-border pt-2 text-[13px]"><span>Deposit Held</span><span>{formatINR(deposit)}</span></div>
           <div className="flex justify-between text-[13px] text-danger"><span>Damage Deduction</span><span>-{formatINR(deduction)}</span></div>
           <div className="flex justify-between text-[14px] font-semibold text-success"><span>Deposit Refund</span><span>{formatINR(refund)}</span></div>
+          {refund > 0 && <div className="text-[11px] text-warning">Refund Status: Pending Daksh Finance confirmation</div>}
+          <div className="flex justify-between border-t border-border pt-2 text-[13px] font-medium"><span>Remaining Rental Payable</span><span>{formatINR(remainingRental)}</span></div>
           {excessDamage > 0 && <div className="flex justify-between text-[12px] font-medium text-danger"><span>Excess Damage Due</span><span>{formatINR(excessDamage)}</span></div>}
+          {checkoutInsp?.preExistingDamage && (
+            <div className="mt-2 rounded-btn border border-warning/30 bg-[#fef3c7]/50 p-2 text-[11px] text-ink">
+              <strong>Pre-existing checkout damage:</strong> {checkoutInsp.preExistingDamage} (do NOT charge farmer again).
+            </div>
+          )}
         </div>
       </div>
     </div>

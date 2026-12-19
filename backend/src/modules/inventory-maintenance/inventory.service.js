@@ -6,6 +6,8 @@ import crypto from 'node:crypto';
 import { generateBusinessCode } from '../../shared/codeGen.js';
 const generateIdempotencyKey = (scope, part) => `${scope}:${part || crypto.randomUUID()}`;
 import { toDecimal, moneyNum as toMoneyNumber } from '../../shared/decimal.js';
+import * as notificationAdapter from './adapters/notificationAdapter.js';
+import { syncApprovedExpense } from './adapters/financeAdapter.js';
 import { recordAuditLog } from '../../middleware/audit.js';
 const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req }) => recordAuditLog({ req, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
 
@@ -166,7 +168,7 @@ async function listStockMovements(query = {}) {
 }
 
 async function recordStockMovement(payload, user, req) {
-  // Every repair-related spare part issue MUST reference the repair record (rohit.md §16)
+  // Repair & maintenance consumption MUST reference repairTaskId for repair issues
   if (payload.movementType === 'REPAIR_CONSUMPTION' && !payload.repairTaskId) {
     throw errors.badRequest('repairTaskId is required for REPAIR_CONSUMPTION stock movements.');
   }
@@ -209,6 +211,7 @@ async function recordStockMovement(payload, user, req) {
         quantity: toDecimal(qty),
         unitCost: toDecimal(unitCost),
         totalCost: toDecimal(totalCost),
+        previousStock: toDecimal(current),
         balanceAfter: toDecimal(balanceAfter),
         repairTaskId: payload.repairTaskId || null,
         referenceNo: payload.referenceNo || null,
@@ -419,6 +422,7 @@ async function receivePurchaseOrder(poId, payload, user, req) {
           quantity: toDecimal(recv.receivedQuantity),
           unitCost: toDecimal(unitCost),
           totalCost: toDecimal(Number((Number(recv.receivedQuantity) * unitCost).toFixed(2))),
+          previousStock: toDecimal(currentStock),
           balanceAfter: toDecimal(balanceAfter),
           purchaseOrderId: poId,
           idempotencyKey: `po-receipt:${payload.idempotencyKey}:${poItem.id}`,
@@ -454,6 +458,51 @@ async function receivePurchaseOrder(poId, payload, user, req) {
     });
   });
 
+  // Notify mechanics whose repairs are WAITING_FOR_PARTS that stock arrived
+  const waitingRepairs = await prisma.repairTask.findMany({
+    where: { status: 'WAITING_FOR_PARTS' },
+    include: { breakdownReport: { include: { equipment: true } } },
+  });
+  for (const rep of waitingRepairs) {
+    await notificationAdapter.sendNotification({
+      eventType: 'SPARE_PARTS_RECEIVED',
+      channel: 'IN_APP',
+      language: 'en',
+      recipientType: 'MECHANIC',
+      recipientId: rep.assignedMechanicId || null,
+      recipientName: rep.assignedMechanicName || 'Mechanic Team',
+      message: `Spare parts received on ${updatedPo.poCode}. Repair ${rep.repairCode} (${rep.breakdownReport?.equipment?.equipmentCode}) may resume.`,
+      sourceEntityType: 'PurchaseOrder',
+      sourceEntityId: updatedPo.id,
+      metadata: { repairCode: rep.repairCode },
+    });
+  }
+
+  // Sync idempotent SPARE_PARTS expense to Daksh's Finance module on receipt
+  const receiptBatchTotal = payload.items.reduce((sum, recv) => {
+    const line = updatedPo.items.find((i) => i.id === recv.purchaseOrderItemId);
+    return sum + Number(recv.receivedQuantity) * toMoneyNumber(line?.unitCost || 0);
+  }, 0);
+  if (receiptBatchTotal > 0) {
+    const expenseSync = await syncApprovedExpense({
+      sourceModule: 'ROHIT_SPARES',
+      sourceRecordId: `${poId}:${payload.idempotencyKey}`,
+      category: 'SPARE_PARTS',
+      amount: Number(receiptBatchTotal.toFixed(2)),
+      vendorName: updatedPo.supplier?.name || null,
+      billNumber: payload.referenceNo || updatedPo.poCode,
+      expenseDate: new Date(),
+      description: `Spare parts received against PO ${updatedPo.poCode} (${payload.idempotencyKey})`,
+      req,
+    });
+    if (expenseSync.expenseId) {
+      await prisma.purchaseOrder.update({
+        where: { id: poId },
+        data: { expenseId: expenseSync.expenseId, expenseSyncedAt: new Date() },
+      });
+    }
+  }
+
   await auditAdapter.recordAudit({
     user,
     action: 'PURCHASE_ORDER_RECEIVED',
@@ -463,7 +512,7 @@ async function receivePurchaseOrder(poId, payload, user, req) {
     req,
   });
 
-  return { purchaseOrder: updatedPo, deduplicated: false };
+  return { purchaseOrder: updatedPo, waitingRepairsNotified: waitingRepairs.length, deduplicated: false };
 }
 
 

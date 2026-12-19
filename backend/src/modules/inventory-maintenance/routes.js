@@ -479,13 +479,89 @@ router.post(
   })
 );
 
-// Inventory & Maintenance Reports
+// Equipment Compatibility Validation & Time-Based Availability (Phase 2 §3 & §4)
+router.post(
+  '/equipment-compatibility/validate',
+  FLEET_CONTRACT,
+  asyncHandler(async (req, res) => {
+    const { primaryEquipmentId, attachmentEquipmentId } = req.body || {};
+    if (!primaryEquipmentId || !attachmentEquipmentId) {
+      throw Errors.badRequest('primaryEquipmentId and attachmentEquipmentId are required');
+    }
+    sendSuccess(
+      res,
+      await equipmentService.validateEquipmentCompatibility({ primaryEquipmentId, attachmentEquipmentId }),
+      'Compatibility validated'
+    );
+  })
+);
+router.get(
+  '/equipment/:id/availability',
+  FLEET_CONTRACT,
+  asyncHandler(async (req, res) => {
+    const startTime = req.query.startTime || new Date().toISOString();
+    const endTime = req.query.endTime || new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+    sendSuccess(
+      res,
+      await equipmentService.getEquipmentTimeAvailability({ equipmentId: req.params.id, startTime, endTime }),
+      'Equipment time availability checked'
+    );
+  })
+);
+
+// Tool Inspection Checklist Templates (Phase 2 §7)
+router.get(
+  '/tools/checklist-template/:typeCode',
+  INV_AND_MECH,
+  asyncHandler(async (req, res) => {
+    sendSuccess(res, toolsService.getChecklistTemplateForType(String(req.params.typeCode).toUpperCase()), 'Checklist template loaded');
+  })
+);
+
+// Fuel Summary Report by Equipment / Operator / Job (Phase 2 §11)
+router.get(
+  '/fuel-logs/summary',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.ACCOUNTANT),
+  asyncHandler(async (req, res) => {
+    sendSuccess(res, await fuelService.getFuelSummaryByGroup(req.query.groupBy || 'equipment'), 'Fuel summary loaded');
+  })
+);
+
+// Seasonal Equipment Readiness Dashboard (Phase 2 §21)
+router.get(
+  '/inventory/seasonal-readiness',
+  FLEET_CONTRACT,
+  asyncHandler(async (req, res) => {
+    sendSuccess(res, await reportsService.getSeasonalReadiness(req.query.season || 'kharif'), 'Seasonal readiness loaded');
+  })
+);
+
+// Inventory & Maintenance Reports (19 reports + CSV export)
 router.get(
   '/inventory-reports/:reportType',
   INV_AND_MECH,
   asyncHandler(async (req, res) => {
-    const data = await reportsService.getReport(req.params.reportType);
+    const data = await reportsService.getReport(req.params.reportType, req.query);
     if (data === null) throw Errors.notFound(`Unknown report type: ${req.params.reportType}`);
+
+    if (req.query.format === 'csv' && Array.isArray(data)) {
+      const flat = data.map((row) => {
+        const out = {};
+        for (const [k, v] of Object.entries(row)) {
+          if (v === null || v === undefined) out[k] = '';
+          else if (typeof v === 'object' && !(v instanceof Date)) out[k] = v.equipmentCode || v.partCode || v.poCode || v.rentalCode || v.name || JSON.stringify(v);
+          else out[k] = v instanceof Date ? v.toISOString() : String(v);
+        }
+        return out;
+      });
+      const headers = flat.length ? Object.keys(flat[0]) : ['message'];
+      const csvEscape = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+      const lines = [headers.join(','), ...flat.map((r) => headers.map((h) => csvEscape(r[h])).join(','))];
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${req.params.reportType}.csv"`);
+      return res.status(200).send(lines.join('\n'));
+    }
+
     sendSuccess(res, data, `Report '${req.params.reportType}' generated`);
   })
 );

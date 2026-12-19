@@ -1239,9 +1239,12 @@ enum StockMovementType {
   RECEIPT
   ISSUE
   REPAIR_CONSUMPTION
+  MAINTENANCE_CONSUMPTION
   RETURN
   ADJUSTMENT_IN
   ADJUSTMENT_OUT
+  DAMAGED_STOCK
+  WRITE_OFF
 }
 
 enum PurchaseOrderStatus {
@@ -1355,6 +1358,15 @@ model ToolRental {
   depositDeduction      Decimal          @default(0) @db.Decimal(12, 2)
   depositRefund         Decimal          @default(0) @db.Decimal(12, 2)
   remainingDamageDue    Decimal          @default(0) @db.Decimal(12, 2)
+  depositConfirmed      Boolean          @default(true)
+  depositPaymentRef     String?
+  farmerAcknowledged    Boolean          @default(false)
+  previouslyPaidAmount  Decimal          @default(0) @db.Decimal(12, 2)
+  remainingRentalPayable Decimal         @default(0) @db.Decimal(12, 2)
+  refundStatus          String           @default("NOT_REQUIRED")
+  refundConfirmedAt     DateTime?
+  damageApprovedById    String?
+  damageApprovedAt      DateTime?
   status                ToolRentalStatus @default(CHECKED_OUT)
   returnApprovedForUse  Boolean          @default(false)
   followUpStatus        String?
@@ -1385,6 +1397,8 @@ model ToolInspection {
   conditionNotes String?
   damageFound    Boolean             @default(false)
   damageAmount   Decimal             @default(0) @db.Decimal(12, 2)
+  checklist      Json                @default("{}")
+  preExistingDamage String?
   photoUrls      Json                @default("[]")
   inspectedById  String?
   inspectedAt    DateTime            @default(now())
@@ -1456,6 +1470,10 @@ model FuelLog {
   filledAt           DateTime      @default(now())
   receiptReference   String?
   receiptUrl         String?
+  fuelStation        String?
+  approvalStatus     String        @default("APPROVED")
+  expenseId          String?
+  expenseSyncedAt    DateTime?
   status             FuelLogStatus @default(RECORDED)
   source             String        @default("INVENTORY_PORTAL")
   correctedFromId    String?       @db.Uuid
@@ -1529,6 +1547,10 @@ model MaintenanceRecord {
   scheduleId             String?                 @db.Uuid
   maintenanceType        MaintenanceType         @default(PREVENTIVE)
   status                 MaintenanceRecordStatus @default(SCHEDULED)
+  safetyCheckApproved    Boolean                 @default(false)
+  safetyApprovedById     String?
+  expenseId              String?
+  expenseSyncedAt        DateTime?
   assignedMechanicId     String?
   assignedMechanicName   String?
   scheduledStart         DateTime?
@@ -1563,6 +1585,7 @@ model BreakdownReport {
   reportedByOperatorId String?
   reportedByName       String?
   description          String
+  breakdownCategory    String?
   severity             BreakdownSeverity @default(HIGH)
   meterReadingAtBreak  Decimal?          @db.Decimal(10, 2)
   locationText         String?
@@ -1596,11 +1619,18 @@ model RepairTask {
   assignedMechanicId     String?
   assignedMechanicName   String?
   diagnosis              String?
+  rootCause              String?
   workPerformed          String?
+  repairInstructions     String?
   requiredPartsNote      String?
+  labourHours            Decimal         @default(0) @db.Decimal(8, 2)
   labourCost             Decimal         @default(0) @db.Decimal(12, 2)
   partsCost              Decimal         @default(0) @db.Decimal(12, 2)
+  externalRepairCost     Decimal         @default(0) @db.Decimal(12, 2)
   totalCost              Decimal         @default(0) @db.Decimal(12, 2)
+  safetyInspectionResult String?
+  expenseId              String?
+  expenseSyncedAt        DateTime?
   estimatedRepairHours   Decimal?        @db.Decimal(8, 2)
   completedAt            DateTime?
   finalCondition         String?
@@ -1670,6 +1700,7 @@ model StockMovement {
   quantity           Decimal           @db.Decimal(10, 2)
   unitCost           Decimal           @default(0) @db.Decimal(12, 2)
   totalCost          Decimal           @default(0) @db.Decimal(12, 2)
+  previousStock      Decimal           @default(0) @db.Decimal(10, 2)
   balanceAfter       Decimal           @db.Decimal(10, 2)
   repairTaskId       String?           @db.Uuid
   purchaseOrderId    String?           @db.Uuid
@@ -1721,6 +1752,8 @@ model PurchaseOrder {
   expectedDate  DateTime?
   receivedAt    DateTime?
   totalAmount   Decimal             @default(0) @db.Decimal(12, 2)
+  expenseId     String?
+  expenseSyncedAt DateTime?
   notes         String?
   createdById   String?
   createdAt     DateTime            @default(now())
