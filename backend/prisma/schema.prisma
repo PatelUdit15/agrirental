@@ -1134,3 +1134,622 @@ model JobCompletionEvent {
   @@index([operatorId])
   @@map("job_completion_events")
 }
+
+
+// ============================================================================
+// DHARTI ERP — ROHIT (INVENTORY MANAGER & MECHANIC) OWNED MODELS
+// Additive only: does NOT modify or duplicate Daksh, Udit, or Ritesh models.
+// ============================================================================
+
+enum EquipmentCategory {
+  HEAVY_MACHINE
+  ATTACHMENT
+  PORTABLE_TOOL
+}
+
+enum EquipmentCondition {
+  ACTIVE
+  UNDER_MAINTENANCE
+  BREAKDOWN
+  RETIRED
+}
+
+enum MeterChangeSource {
+  INITIAL
+  JOB_VERIFIED
+  MANUAL_READING
+  APPROVED_CORRECTION
+  METER_REPLACEMENT
+  MAINTENANCE
+  BREAKDOWN
+}
+
+enum ToolRentalStatus {
+  CHECKED_OUT
+  OVERDUE
+  RETURNED
+  LOST
+}
+
+enum ToolInspectionStage {
+  CHECKOUT
+  RETURN
+  POST_REPAIR
+}
+
+enum ToolConditionGrade {
+  GOOD
+  MINOR_WEAR
+  DAMAGED
+  NEEDS_REPAIR
+  UNUSABLE
+}
+
+enum DepositStatus {
+  HELD
+  PARTIALLY_REFUNDED
+  REFUNDED
+  FORFEITED
+}
+
+enum FuelLogStatus {
+  RECORDED
+  CORRECTED
+  VOIDED
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  ROUTINE_SERVICE
+  SAFETY_CHECK
+  CORRECTIVE
+}
+
+enum MaintenanceScheduleStatus {
+  OK
+  UPCOMING
+  DUE
+  OVERDUE
+}
+
+enum MaintenanceRecordStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum BreakdownSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum RepairStatus {
+  REPORTED
+  ASSIGNED
+  IN_PROGRESS
+  WAITING_FOR_PARTS
+  REPAIRED
+  CLOSED
+}
+
+enum StockMovementType {
+  RECEIPT
+  ISSUE
+  REPAIR_CONSUMPTION
+  RETURN
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model EquipmentType {
+  id                  String            @id @default(uuid()) @db.Uuid
+  code                String            @unique
+  name                String
+  category            EquipmentCategory
+  defaultIntervalHrs  Decimal?          @db.Decimal(10, 2)
+  requiresOperator    Boolean           @default(false)
+  defaultDailyRate    Decimal?          @db.Decimal(12, 2)
+  defaultDeposit      Decimal?          @db.Decimal(12, 2)
+  description         String?
+  isActive            Boolean           @default(true)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  equipment           Equipment[]
+  primaryCompat       EquipmentCompatibility[] @relation("PrimaryType")
+  attachmentCompat    EquipmentCompatibility[] @relation("AttachmentType")
+  sparePartCompat     SparePartCompatibility[]
+
+  @@index([category])
+  @@index([isActive])
+  @@map("equipment_types")
+}
+
+model Equipment {
+  id                       String             @id @default(uuid()) @db.Uuid
+  equipmentCode            String             @unique
+  name                     String
+  category                 EquipmentCategory
+  equipmentTypeId          String             @db.Uuid
+  manufacturer             String?
+  model                    String?
+  serialOrRegistrationNo   String?
+  purchaseDate             DateTime?
+  purchaseCost             Decimal?           @db.Decimal(12, 2)
+  initialEngineHours       Decimal            @default(0) @db.Decimal(10, 2)
+  currentEngineHours       Decimal            @default(0) @db.Decimal(10, 2)
+  lastServiceEngineHours   Decimal            @default(0) @db.Decimal(10, 2)
+  maintenanceIntervalHours Decimal?           @db.Decimal(10, 2)
+  condition                EquipmentCondition @default(ACTIVE)
+  dailyRate                Decimal?           @db.Decimal(12, 2)
+  securityDeposit          Decimal?           @db.Decimal(12, 2)
+  photoUrls                Json               @default("[]")
+  notes                    String?
+  isActive                 Boolean            @default(true)
+  createdAt                DateTime           @default(now())
+  updatedAt                DateTime           @updatedAt
+
+  equipmentType            EquipmentType      @relation(fields: [equipmentTypeId], references: [id], onDelete: Restrict)
+  toolRentals              ToolRental[]
+  fuelLogs                 FuelLog[]
+  meterHistory             EquipmentMeterHistory[]
+  maintenanceSchedules     MaintenanceSchedule[]
+  maintenanceRecords       MaintenanceRecord[]
+  breakdownReports         BreakdownReport[]
+
+  @@index([category])
+  @@index([condition])
+  @@index([equipmentTypeId])
+  @@index([isActive])
+  @@map("equipment")
+}
+
+model EquipmentCompatibility {
+  id               String        @id @default(uuid()) @db.Uuid
+  primaryTypeId    String        @db.Uuid
+  attachmentTypeId String        @db.Uuid
+  notes            String?
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+
+  primaryType      EquipmentType @relation("PrimaryType", fields: [primaryTypeId], references: [id], onDelete: Cascade)
+  attachmentType   EquipmentType @relation("AttachmentType", fields: [attachmentTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([primaryTypeId, attachmentTypeId])
+  @@index([primaryTypeId])
+  @@index([attachmentTypeId])
+  @@map("equipment_compatibility")
+}
+
+model ToolRental {
+  id                    String           @id @default(uuid()) @db.Uuid
+  rentalCode            String           @unique
+  equipmentId           String           @db.Uuid
+  farmerId              String
+  farmerNameSnapshot    String
+  farmerPhoneSnapshot   String?
+  farmerVillageSnapshot String?
+  checkedOutAt          DateTime         @default(now())
+  expectedReturnAt      DateTime
+  actualReturnAt        DateTime?
+  plannedDays           Int
+  lateDays              Int              @default(0)
+  dailyRateSnapshot     Decimal          @db.Decimal(12, 2)
+  lateDailyRateSnapshot Decimal          @db.Decimal(12, 2)
+  securityDepositAmount Decimal          @db.Decimal(12, 2)
+  plannedRentalCharge   Decimal          @db.Decimal(12, 2)
+  lateRentalCharge      Decimal          @default(0) @db.Decimal(12, 2)
+  approvedDamageCharge  Decimal          @default(0) @db.Decimal(12, 2)
+  totalPayableCharge    Decimal          @default(0) @db.Decimal(12, 2)
+  depositDeduction      Decimal          @default(0) @db.Decimal(12, 2)
+  depositRefund         Decimal          @default(0) @db.Decimal(12, 2)
+  remainingDamageDue    Decimal          @default(0) @db.Decimal(12, 2)
+  status                ToolRentalStatus @default(CHECKED_OUT)
+  returnApprovedForUse  Boolean          @default(false)
+  followUpStatus        String?
+  followUpNotes         String?
+  lastReminderAt        DateTime?
+  checkedOutByUserId    String?
+  returnedByUserId      String?
+  notes                 String?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  equipment             Equipment        @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  inspections           ToolInspection[]
+  deposit               Deposit?
+
+  @@index([equipmentId])
+  @@index([farmerId])
+  @@index([status])
+  @@index([expectedReturnAt])
+  @@map("tool_rentals")
+}
+
+model ToolInspection {
+  id             String              @id @default(uuid()) @db.Uuid
+  toolRentalId   String              @db.Uuid
+  stage          ToolInspectionStage
+  conditionGrade ToolConditionGrade
+  conditionNotes String?
+  damageFound    Boolean             @default(false)
+  damageAmount   Decimal             @default(0) @db.Decimal(12, 2)
+  photoUrls      Json                @default("[]")
+  inspectedById  String?
+  inspectedAt    DateTime            @default(now())
+  createdAt      DateTime            @default(now())
+
+  toolRental     ToolRental          @relation(fields: [toolRentalId], references: [id], onDelete: Cascade)
+
+  @@index([toolRentalId])
+  @@index([stage])
+  @@map("tool_inspections")
+}
+
+model Deposit {
+  id              String              @id @default(uuid()) @db.Uuid
+  depositCode     String              @unique
+  toolRentalId    String              @unique @db.Uuid
+  farmerId        String
+  amountCollected Decimal             @db.Decimal(12, 2)
+  amountDeducted  Decimal             @default(0) @db.Decimal(12, 2)
+  amountRefunded  Decimal             @default(0) @db.Decimal(12, 2)
+  balanceHeld     Decimal             @db.Decimal(12, 2)
+  status          DepositStatus       @default(HELD)
+  collectedAt     DateTime            @default(now())
+  collectedById   String?
+  notes           String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  toolRental      ToolRental          @relation(fields: [toolRentalId], references: [id], onDelete: Cascade)
+  settlements     DepositSettlement[]
+
+  @@index([farmerId])
+  @@index([status])
+  @@map("deposits")
+}
+
+model DepositSettlement {
+  id                  String   @id @default(uuid()) @db.Uuid
+  settlementCode      String   @unique
+  depositId           String   @db.Uuid
+  idempotencyKey      String   @unique
+  damageDeduction     Decimal  @default(0) @db.Decimal(12, 2)
+  refundAmount        Decimal  @default(0) @db.Decimal(12, 2)
+  excessDamageBilled  Decimal  @default(0) @db.Decimal(12, 2)
+  settlementReference String?
+  notes               String?
+  settledById         String?
+  settledAt           DateTime @default(now())
+  createdAt           DateTime @default(now())
+
+  deposit             Deposit  @relation(fields: [depositId], references: [id], onDelete: Cascade)
+
+  @@index([depositId])
+  @@map("deposit_settlements")
+}
+
+model FuelLog {
+  id                 String        @id @default(uuid()) @db.Uuid
+  fuelLogCode        String        @unique
+  idempotencyKey     String        @unique
+  equipmentId        String        @db.Uuid
+  jobId              String?
+  operatorId         String?
+  operatorName       String?
+  litres             Decimal       @db.Decimal(10, 2)
+  unitPrice          Decimal       @db.Decimal(10, 2)
+  totalCost          Decimal       @db.Decimal(12, 2)
+  meterReadingAtFill Decimal?      @db.Decimal(10, 2)
+  filledAt           DateTime      @default(now())
+  receiptReference   String?
+  receiptUrl         String?
+  status             FuelLogStatus @default(RECORDED)
+  source             String        @default("INVENTORY_PORTAL")
+  correctedFromId    String?       @db.Uuid
+  notes              String?
+  createdById        String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  equipment          Equipment     @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+
+  @@index([equipmentId])
+  @@index([jobId])
+  @@index([filledAt])
+  @@index([status])
+  @@map("fuel_logs")
+}
+
+model EquipmentMeterHistory {
+  id             String            @id @default(uuid()) @db.Uuid
+  equipmentId    String            @db.Uuid
+  previousHours  Decimal           @db.Decimal(10, 2)
+  newHours       Decimal           @db.Decimal(10, 2)
+  deltaHours     Decimal           @db.Decimal(10, 2)
+  source         MeterChangeSource
+  sourceJobId    String?
+  idempotencyKey String            @unique
+  isCorrection   Boolean           @default(false)
+  approvedById   String?
+  reason         String?
+  recordedAt     DateTime          @default(now())
+  createdAt      DateTime          @default(now())
+
+  equipment      Equipment         @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+
+  @@index([equipmentId])
+  @@index([recordedAt])
+  @@index([sourceJobId])
+  @@map("equipment_meter_history")
+}
+
+model MaintenanceSchedule {
+  id                 String                    @id @default(uuid()) @db.Uuid
+  scheduleCode       String                    @unique
+  equipmentId        String                    @db.Uuid
+  maintenanceType    MaintenanceType           @default(PREVENTIVE)
+  title              String
+  lastServiceHours   Decimal                   @default(0) @db.Decimal(10, 2)
+  intervalHours      Decimal                   @db.Decimal(10, 2)
+  nextDueHours       Decimal                   @db.Decimal(10, 2)
+  upcomingThreshold  Decimal                   @default(25) @db.Decimal(10, 2)
+  status             MaintenanceScheduleStatus @default(OK)
+  assignedMechanicId String?
+  assignedMechanic   String?
+  notes              String?
+  isActive           Boolean                   @default(true)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+
+  equipment          Equipment                 @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  records            MaintenanceRecord[]
+
+  @@index([equipmentId])
+  @@index([status])
+  @@map("maintenance_schedules")
+}
+
+model MaintenanceRecord {
+  id                     String                  @id @default(uuid()) @db.Uuid
+  maintenanceCode        String                  @unique
+  equipmentId            String                  @db.Uuid
+  scheduleId             String?                 @db.Uuid
+  maintenanceType        MaintenanceType         @default(PREVENTIVE)
+  status                 MaintenanceRecordStatus @default(SCHEDULED)
+  assignedMechanicId     String?
+  assignedMechanicName   String?
+  scheduledStart         DateTime?
+  scheduledEnd           DateTime?
+  completedAt            DateTime?
+  meterReadingAtService  Decimal?                @db.Decimal(10, 2)
+  workPerformed          String?
+  labourCost             Decimal                 @default(0) @db.Decimal(12, 2)
+  partsCost              Decimal                 @default(0) @db.Decimal(12, 2)
+  totalCost              Decimal                 @default(0) @db.Decimal(12, 2)
+  schedulingBlockRef     String?
+  notes                  String?
+  createdById            String?
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+
+  equipment              Equipment               @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  schedule               MaintenanceSchedule?    @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+
+  @@index([equipmentId])
+  @@index([status])
+  @@index([scheduledStart])
+  @@map("maintenance_records")
+}
+
+model BreakdownReport {
+  id                   String            @id @default(uuid()) @db.Uuid
+  breakdownCode        String            @unique
+  idempotencyKey       String            @unique
+  equipmentId          String            @db.Uuid
+  activeJobId          String?
+  reportedByOperatorId String?
+  reportedByName       String?
+  description          String
+  severity             BreakdownSeverity @default(HIGH)
+  meterReadingAtBreak  Decimal?          @db.Decimal(10, 2)
+  locationText         String?
+  photoUrls            Json              @default("[]")
+  assignedMechanicId   String?
+  assignedMechanicName String?
+  estimatedRepairHours Decimal?          @db.Decimal(8, 2)
+  estimatedReadyAt     DateTime?
+  schedulingBlockRef   String?
+  affectedBookingCount Int               @default(0)
+  reportedAt           DateTime          @default(now())
+  resolvedAt           DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  equipment            Equipment         @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  repairTask           RepairTask?
+
+  @@index([equipmentId])
+  @@index([severity])
+  @@index([reportedAt])
+  @@map("breakdown_reports")
+}
+
+model RepairTask {
+  id                     String          @id @default(uuid()) @db.Uuid
+  repairCode             String          @unique
+  breakdownReportId      String          @unique @db.Uuid
+  equipmentId            String          @db.Uuid
+  status                 RepairStatus    @default(REPORTED)
+  assignedMechanicId     String?
+  assignedMechanicName   String?
+  diagnosis              String?
+  workPerformed          String?
+  requiredPartsNote      String?
+  labourCost             Decimal         @default(0) @db.Decimal(12, 2)
+  partsCost              Decimal         @default(0) @db.Decimal(12, 2)
+  totalCost              Decimal         @default(0) @db.Decimal(12, 2)
+  estimatedRepairHours   Decimal?        @db.Decimal(8, 2)
+  completedAt            DateTime?
+  finalCondition         String?
+  safetyCheckApproved    Boolean         @default(false)
+  safetyApprovedById     String?
+  safetyApprovedAt       DateTime?
+  closedAt               DateTime?
+  notes                  String?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  breakdownReport        BreakdownReport @relation(fields: [breakdownReportId], references: [id], onDelete: Cascade)
+  stockMovements         StockMovement[]
+
+  @@index([equipmentId])
+  @@index([status])
+  @@index([assignedMechanicId])
+  @@map("repair_tasks")
+}
+
+model SparePart {
+  id               String                   @id @default(uuid()) @db.Uuid
+  partCode         String                   @unique
+  name             String
+  category         String?
+  unit             String                   @default("PCS")
+  currentStock     Decimal                  @default(0) @db.Decimal(10, 2)
+  minStock         Decimal                  @default(0) @db.Decimal(10, 2)
+  reorderQuantity  Decimal                  @default(0) @db.Decimal(10, 2)
+  unitCost         Decimal                  @default(0) @db.Decimal(12, 2)
+  supplierId       String?                  @db.Uuid
+  storageLocation  String?
+  notes            String?
+  isActive         Boolean                  @default(true)
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  supplier         Supplier?                @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  compatibilities  SparePartCompatibility[]
+  stockMovements   StockMovement[]
+  poItems          PurchaseOrderItem[]
+
+  @@index([supplierId])
+  @@index([isActive])
+  @@map("spare_parts")
+}
+
+model SparePartCompatibility {
+  id              String        @id @default(uuid()) @db.Uuid
+  sparePartId     String        @db.Uuid
+  equipmentTypeId String        @db.Uuid
+  notes           String?
+  createdAt       DateTime      @default(now())
+
+  sparePart       SparePart     @relation(fields: [sparePartId], references: [id], onDelete: Cascade)
+  equipmentType   EquipmentType @relation(fields: [equipmentTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([sparePartId, equipmentTypeId])
+  @@map("spare_part_compatibility")
+}
+
+model StockMovement {
+  id                 String            @id @default(uuid()) @db.Uuid
+  movementCode       String            @unique
+  sparePartId        String            @db.Uuid
+  movementType       StockMovementType
+  quantity           Decimal           @db.Decimal(10, 2)
+  unitCost           Decimal           @default(0) @db.Decimal(12, 2)
+  totalCost          Decimal           @default(0) @db.Decimal(12, 2)
+  balanceAfter       Decimal           @db.Decimal(10, 2)
+  repairTaskId       String?           @db.Uuid
+  purchaseOrderId    String?           @db.Uuid
+  idempotencyKey     String?           @unique
+  referenceNo        String?
+  reason             String?
+  performedById      String?
+  performedAt        DateTime          @default(now())
+  createdAt          DateTime          @default(now())
+
+  sparePart          SparePart         @relation(fields: [sparePartId], references: [id], onDelete: Restrict)
+  repairTask         RepairTask?       @relation(fields: [repairTaskId], references: [id], onDelete: SetNull)
+  purchaseOrder      PurchaseOrder?    @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+
+  @@index([sparePartId])
+  @@index([movementType])
+  @@index([repairTaskId])
+  @@index([performedAt])
+  @@map("stock_movements")
+}
+
+model Supplier {
+  id             String          @id @default(uuid()) @db.Uuid
+  supplierCode   String          @unique
+  name           String
+  contactPerson  String?
+  phone          String?
+  email          String?
+  address        String?
+  gstNumber      String?
+  notes          String?
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  spareParts     SparePart[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([isActive])
+  @@map("suppliers")
+}
+
+model PurchaseOrder {
+  id            String              @id @default(uuid()) @db.Uuid
+  poCode        String              @unique
+  supplierId    String              @db.Uuid
+  status        PurchaseOrderStatus @default(DRAFT)
+  orderedAt     DateTime?
+  expectedDate  DateTime?
+  receivedAt    DateTime?
+  totalAmount   Decimal             @default(0) @db.Decimal(12, 2)
+  notes         String?
+  createdById   String?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  supplier      Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  items         PurchaseOrderItem[]
+  movements     StockMovement[]
+
+  @@index([supplierId])
+  @@index([status])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id               String        @id @default(uuid()) @db.Uuid
+  purchaseOrderId  String        @db.Uuid
+  sparePartId      String        @db.Uuid
+  orderedQuantity  Decimal       @db.Decimal(10, 2)
+  receivedQuantity Decimal       @default(0) @db.Decimal(10, 2)
+  unitCost         Decimal       @db.Decimal(12, 2)
+  lineTotal        Decimal       @db.Decimal(12, 2)
+  notes            String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  purchaseOrder    PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  sparePart        SparePart     @relation(fields: [sparePartId], references: [id], onDelete: Restrict)
+
+  @@unique([purchaseOrderId, sparePartId])
+  @@map("purchase_order_items")
+}

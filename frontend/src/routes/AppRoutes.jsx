@@ -2,7 +2,7 @@ import React from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
-import { getDefaultHomeForUser, hasPermission } from '../config/navigation.js';
+import { getDefaultHomeForUser, hasPermission, hasRole } from '../config/navigation.js';
 import { AppLayout, EmptyState, LoadingSkeleton } from '../components/shared/index.js';
 
 import LoginPage from '../pages/auth/LoginPage.jsx';
@@ -38,7 +38,38 @@ import OperatorJobBreakdownPage from '../pages/operator/OperatorJobBreakdownPage
 import OperatorHistoryPage from '../pages/operator/OperatorHistoryPage.jsx';
 import OperatorProfilePage from '../pages/operator/OperatorProfilePage.jsx';
 
-function ProtectedShell({ permissions, children }) {
+import InventoryDashboardPage from '../pages/inventory/InventoryDashboardPage.jsx';
+import {
+  EquipmentListPage,
+  EquipmentDetailPage,
+  EquipmentTypesPage,
+  EquipmentCompatibilityPage,
+} from '../pages/inventory/EquipmentPages.jsx';
+import {
+  PortableToolsPage,
+  ToolRentalsPage,
+  ToolCheckoutPage,
+  ToolReturnPage,
+  OverdueToolsPage,
+  ToolDepositsPage,
+} from '../pages/inventory/ToolsPages.jsx';
+import {
+  FuelLogsPage,
+  SparePartsPage,
+  StockMovementsPage,
+  SuppliersPage,
+  PurchaseOrdersPage,
+} from '../pages/inventory/InventoryPages.jsx';
+import {
+  MechanicDashboardPage,
+  MaintenanceSchedulesPage,
+  MaintenanceHistoryPage,
+  BreakdownsPage,
+  RepairsListPage,
+  RepairDetailPage,
+} from '../pages/mechanic/MechanicPages.jsx';
+
+function ProtectedShell({ permissions, roles, children }) {
   const { user, loading, isAuthenticated } = useAuth();
 
   if (loading) {
@@ -53,7 +84,7 @@ function ProtectedShell({ permissions, children }) {
     return <Navigate to="/login" replace />;
   }
 
-  if (permissions && !hasPermission(user, permissions)) {
+  if ((permissions && !hasPermission(user, permissions)) || (roles && !hasRole(user, roles))) {
     return (
       <AppLayout>
         <EmptyState
@@ -312,6 +343,30 @@ export function AppRoutes() {
           </ProtectedShell>
         }
       />
+
+      {/* Rohit — Inventory Manager & Mechanic (All 22 Required Routes) */}
+      <Route path="/inventory/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><InventoryDashboardPage /></ProtectedShell>} />
+      <Route path="/equipment" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><EquipmentListPage /></ProtectedShell>} />
+      <Route path="/equipment/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><EquipmentDetailPage /></ProtectedShell>} />
+      <Route path="/equipment-types" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><EquipmentTypesPage /></ProtectedShell>} />
+      <Route path="/equipment-compatibility" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><EquipmentCompatibilityPage /></ProtectedShell>} />
+      <Route path="/tools" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><PortableToolsPage /></ProtectedShell>} />
+      <Route path="/tool-rentals" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><ToolRentalsPage /></ProtectedShell>} />
+      <Route path="/tool-rentals/checkout" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><ToolCheckoutPage /></ProtectedShell>} />
+      <Route path="/tool-rentals/:id/return" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><ToolReturnPage /></ProtectedShell>} />
+      <Route path="/tool-rentals/overdue" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><OverdueToolsPage /></ProtectedShell>} />
+      <Route path="/tool-deposits" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'ACCOUNTANT']}><ToolDepositsPage /></ProtectedShell>} />
+      <Route path="/fuel-logs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><FuelLogsPage /></ProtectedShell>} />
+      <Route path="/maintenance" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MaintenanceSchedulesPage /></ProtectedShell>} />
+      <Route path="/maintenance/history" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MaintenanceHistoryPage /></ProtectedShell>} />
+      <Route path="/breakdowns" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><BreakdownsPage /></ProtectedShell>} />
+      <Route path="/spare-parts" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><SparePartsPage /></ProtectedShell>} />
+      <Route path="/stock-movements" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><StockMovementsPage /></ProtectedShell>} />
+      <Route path="/suppliers" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><SuppliersPage /></ProtectedShell>} />
+      <Route path="/purchase-orders" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><PurchaseOrdersPage /></ProtectedShell>} />
+      <Route path="/mechanic/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MechanicDashboardPage /></ProtectedShell>} />
+      <Route path="/mechanic/repairs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><RepairsListPage /></ProtectedShell>} />
+      <Route path="/mechanic/repairs/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><RepairDetailPage /></ProtectedShell>} />
 
       <Route path="*" element={<RootRedirect />} />
     </Routes>

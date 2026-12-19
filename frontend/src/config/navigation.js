@@ -19,6 +19,18 @@ import {
   ClipboardList,
   History,
   UserCheck,
+  Layers,
+  GitMerge,
+  Package,
+  Clock,
+  Shield,
+  Fuel,
+  Wrench,
+  AlertTriangle,
+  Boxes,
+  ArrowLeftRight,
+  Truck,
+  ShoppingCart,
 } from 'lucide-react';
 
 /**
@@ -166,7 +178,57 @@ export const NAV_GROUPS = [
       },
     ],
   },
+  {
+    label: 'Inventory',
+    items: [
+      { label: 'Inventory Dashboard', to: '/inventory/dashboard', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Equipment Master', to: '/equipment', icon: Tractor, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Equipment Types', to: '/equipment-types', icon: Layers, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Compatibility', to: '/equipment-compatibility', icon: GitMerge, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+    ],
+  },
+  {
+    label: 'Portable Tools',
+    items: [
+      { label: 'Tool Inventory', to: '/tools', icon: Package, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Tool Rentals', to: '/tool-rentals', icon: ClipboardList, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Overdue Tools', to: '/tool-rentals/overdue', icon: Clock, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Deposit Liabilities', to: '/tool-deposits', icon: Shield, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'ACCOUNTANT'] },
+    ],
+  },
+  {
+    label: 'Fuel & Maintenance',
+    items: [
+      { label: 'Fuel Logs', to: '/fuel-logs', icon: Fuel, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Maintenance Due', to: '/maintenance', icon: Wrench, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Service History', to: '/maintenance/history', icon: History, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Breakdowns', to: '/breakdowns', icon: AlertTriangle, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+    ],
+  },
+  {
+    label: 'Spares & Purchasing',
+    items: [
+      { label: 'Spare Parts', to: '/spare-parts', icon: Boxes, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Stock Movements', to: '/stock-movements', icon: ArrowLeftRight, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Suppliers', to: '/suppliers', icon: Truck, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Purchase Orders', to: '/purchase-orders', icon: ShoppingCart, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+    ],
+  },
+  {
+    label: 'Mechanic Workspace',
+    items: [
+      { label: 'Mechanic Dashboard', to: '/mechanic/dashboard', icon: Wrench, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Repair Tasks', to: '/mechanic/repairs', icon: ClipboardList, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+    ],
+  },
 ];
+
+export function hasRole(user, allowedRoles = []) {
+  if (!user) return false;
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (!allowedRoles || allowedRoles.length === 0) return true;
+  return allowedRoles.includes(user.role);
+}
 
 export function hasPermission(user, required = []) {
   if (!user) return false;
@@ -181,5 +243,7 @@ export function getDefaultHomeForUser(user) {
   if (user.role === 'SUPER_ADMIN') return '/admin/dashboard';
   if (user.role === 'ACCOUNTANT') return '/finance/dashboard';
   if (user.role === 'OPERATOR') return '/operator/dashboard';
+  if (user.role === 'INVENTORY_MANAGER') return '/inventory/dashboard';
+  if (user.role === 'MECHANIC') return '/mechanic/dashboard';
   return '/notifications';
 }

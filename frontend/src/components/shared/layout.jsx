@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bell, LogOut, Menu, X, Tractor, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { NAV_GROUPS, hasPermission } from '../../config/navigation.js';
+import { NAV_GROUPS, hasPermission, hasRole } from '../../config/navigation.js';
 import { humanizeEnum } from '../../utils/format.js';
 
 // 11. Sidebar (256px desktop, #173F35)
@@ -33,7 +33,11 @@ export function Sidebar({ mobileOpen, onClose }) {
 
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
         {NAV_GROUPS.map((group) => {
-          const visibleItems = group.items.filter((item) => hasPermission(user, item.permissions));
+          const visibleItems = group.items.filter(
+            (item) =>
+              (!item.roles || hasRole(user, item.roles)) &&
+              hasPermission(user, item.permissions)
+          );
           if (visibleItems.length === 0) return null;
           return (
             <div key={group.label}>
