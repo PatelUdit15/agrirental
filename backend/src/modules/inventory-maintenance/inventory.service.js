@@ -5,13 +5,13 @@ function parsePagination(q = {}, allowed = ['createdAt']) { const p = _baseParse
 import crypto from 'node:crypto';
 import { generateBusinessCode } from '../../shared/codeGen.js';
 const generateIdempotencyKey = (scope, part) => `${scope}:${part || crypto.randomUUID()}`;
-import { toDecimal, moneyNum as toMoneyNumber } from '../../shared/decimal.js';
+import { ZERO, toDecimal, roundMoney, moneyNum as toMoneyNumber } from '../../shared/decimal.js';
 import * as notificationAdapter from './adapters/notificationAdapter.js';
-import { syncApprovedExpense } from './adapters/financeAdapter.js';
 import { recordAuditLog } from '../../middleware/audit.js';
-const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req }) => recordAuditLog({ req, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
+const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req, tx }) => recordAuditLog({ req, tx, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
 
 const INBOUND_TYPES = new Set(['RECEIPT', 'RETURN', 'ADJUSTMENT_IN']);
+const REASON_REQUIRED_TYPES = new Set(['ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'WRITE_OFF', 'DAMAGED_STOCK', 'RETURN']);
 
 async function listSpareParts(query = {}) {
   const { page, limit, skip, search } = parsePagination(query, ['partCode', 'name', 'createdAt']);
@@ -24,6 +24,28 @@ async function listSpareParts(query = {}) {
       { category: { contains: search, mode: 'insensitive' } },
       { storageLocation: { contains: search, mode: 'insensitive' } },
     ];
+  }
+
+  const enrichPart = (p) => {
+    const stock = toDecimal(p.currentStock);
+    const min = toDecimal(p.minStock);
+    let stockStatus = 'IN_STOCK';
+    if (stock.lte(ZERO)) stockStatus = 'OUT_OF_STOCK';
+    else if (stock.lte(min)) stockStatus = 'LOW_STOCK';
+    return { ...p, stockStatus };
+  };
+
+  if (query.lowStockOnly === 'true') {
+    const allMatching = await prisma.sparePart.findMany({
+      where,
+      orderBy: { name: 'asc' },
+      include: {
+        supplier: { select: { id: true, supplierCode: true, name: true } },
+        compatibilities: { include: { equipmentType: { select: { id: true, code: true, name: true } } } },
+      },
+    });
+    const lowStock = allMatching.map(enrichPart).filter((p) => p.stockStatus !== 'IN_STOCK');
+    return { items: lowStock.slice(skip, skip + limit), meta: buildMeta(page, limit, lowStock.length) };
   }
 
   const [items, total] = await Promise.all([
@@ -40,21 +62,7 @@ async function listSpareParts(query = {}) {
     prisma.sparePart.count({ where }),
   ]);
 
-  const enriched = items.map((p) => {
-    const stock = toMoneyNumber(p.currentStock);
-    const min = toMoneyNumber(p.minStock);
-    let stockStatus = 'IN_STOCK';
-    if (stock <= 0) stockStatus = 'OUT_OF_STOCK';
-    else if (stock <= min) stockStatus = 'LOW_STOCK';
-    return { ...p, stockStatus };
-  });
-
-  const filtered =
-    query.lowStockOnly === 'true'
-      ? enriched.filter((p) => p.stockStatus !== 'IN_STOCK')
-      : enriched;
-
-  return { items: filtered, meta: buildMeta(page, limit, total) };
+  return { items: items.map(enrichPart), meta: buildMeta(page, limit, total) };
 }
 
 async function createSparePart(payload, user, req) {
@@ -168,18 +176,48 @@ async function listStockMovements(query = {}) {
 }
 
 async function recordStockMovement(payload, user, req) {
-  // Repair & maintenance consumption MUST reference repairTaskId for repair issues
+  // Repair consumption MUST reference repairTaskId
   if (payload.movementType === 'REPAIR_CONSUMPTION' && !payload.repairTaskId) {
     throw errors.badRequest('repairTaskId is required for REPAIR_CONSUMPTION stock movements.');
   }
 
-  const idempotencyKey = payload.idempotencyKey || null;
-  if (idempotencyKey) {
-    const dup = await prisma.stockMovement.findUnique({ where: { idempotencyKey } });
-    if (dup) return { movement: dup, deduplicated: true };
+  if (REASON_REQUIRED_TYPES.has(payload.movementType) && (!payload.reason || payload.reason.trim().length < 3)) {
+    throw errors.badRequest(
+      `A reason (min 3 chars) is required for ${payload.movementType} stock movements.`,
+      'REASON_REQUIRED'
+    );
   }
 
+  const idempotencyKey = payload.idempotencyKey || null;
+
   const result = await prisma.$transaction(async (tx) => {
+    if (idempotencyKey) {
+      const dup = await tx.stockMovement.findUnique({ where: { idempotencyKey } });
+      if (dup) return { movement: dup, deduplicated: true };
+    }
+
+    // Validate repair task ownership and open status before mutating stock
+    let lockedRepair = null;
+    if (payload.repairTaskId && payload.movementType === 'REPAIR_CONSUMPTION') {
+      await tx.$queryRaw`SELECT id FROM repair_tasks WHERE id = ${payload.repairTaskId}::uuid FOR UPDATE`;
+      lockedRepair = await tx.repairTask.findUnique({ where: { id: payload.repairTaskId } });
+      if (!lockedRepair) throw errors.notFound('Repair task not found');
+      if (lockedRepair.status === 'CLOSED') {
+        throw errors.unprocessable('Cannot consume spare parts on a CLOSED repair task.', 'REPAIR_ALREADY_CLOSED');
+      }
+      if (
+        user?.role === 'MECHANIC' &&
+        lockedRepair.assignedMechanicId &&
+        lockedRepair.assignedMechanicId !== user.id &&
+        lockedRepair.assignedMechanicId !== user.employeeCode
+      ) {
+        throw errors.forbidden(
+          'You are not authorized to record parts consumption on another mechanic\'s repair.',
+          'MECHANIC_RECORD_FORBIDDEN'
+        );
+      }
+    }
+
     // Row-level lock guarantees atomic stock balance check & prevents negative stock
     const rows = await tx.$queryRaw`
       SELECT id, "partCode", name, "currentStock", "unitCost"
@@ -188,31 +226,31 @@ async function recordStockMovement(payload, user, req) {
     if (!rows.length) throw errors.notFound('Spare part not found');
     const part = rows[0];
 
-    const current = Number(part.currentStock);
-    const qty = Number(payload.quantity);
+    const currentDec = toDecimal(part.currentStock);
+    const qtyDec = toDecimal(payload.quantity);
     const isInbound = INBOUND_TYPES.has(payload.movementType);
-    const balanceAfter = isInbound ? Number((current + qty).toFixed(2)) : Number((current - qty).toFixed(2));
+    const balanceAfterDec = (isInbound ? currentDec.plus(qtyDec) : currentDec.minus(qtyDec)).toDecimalPlaces(2);
 
-    if (balanceAfter < 0) {
+    if (balanceAfterDec.lt(ZERO)) {
       throw errors.conflict(
-        `Insufficient stock for ${part.partCode} (${part.name}). Available: ${current}, requested: ${qty}.`,
+        `Insufficient stock for ${part.partCode} (${part.name}). Available: ${currentDec.toFixed(2)}, requested: ${qtyDec.toFixed(2)}.`,
         'INSUFFICIENT_STOCK'
       );
     }
 
-    const unitCost = payload.unitCost != null ? Number(payload.unitCost) : Number(part.unitCost);
-    const totalCost = Number((qty * unitCost).toFixed(2));
+    const unitCostDec = payload.unitCost != null ? roundMoney(payload.unitCost) : roundMoney(part.unitCost);
+    const totalCostDec = roundMoney(qtyDec.mul(unitCostDec));
 
     const movement = await tx.stockMovement.create({
       data: {
         movementCode: generateBusinessCode('SM'),
         sparePartId: payload.sparePartId,
         movementType: payload.movementType,
-        quantity: toDecimal(qty),
-        unitCost: toDecimal(unitCost),
-        totalCost: toDecimal(totalCost),
-        previousStock: toDecimal(current),
-        balanceAfter: toDecimal(balanceAfter),
+        quantity: qtyDec,
+        unitCost: unitCostDec,
+        totalCost: totalCostDec,
+        previousStock: currentDec,
+        balanceAfter: balanceAfterDec,
         repairTaskId: payload.repairTaskId || null,
         referenceNo: payload.referenceNo || null,
         reason: payload.reason || null,
@@ -224,24 +262,23 @@ async function recordStockMovement(payload, user, req) {
 
     await tx.sparePart.update({
       where: { id: payload.sparePartId },
-      data: { currentStock: toDecimal(balanceAfter) },
+      data: { currentStock: balanceAfterDec },
     });
 
-    // If tied to a repair task, roll up repair partsCost + totalCost automatically
-    if (payload.repairTaskId && payload.movementType === 'REPAIR_CONSUMPTION') {
-      const repair = await tx.repairTask.findUnique({ where: { id: payload.repairTaskId } });
-      if (repair) {
-        const agg = await tx.stockMovement.aggregate({
-          where: { repairTaskId: repair.id, movementType: 'REPAIR_CONSUMPTION' },
-          _sum: { totalCost: true },
-        });
-        const newPartsCost = toMoneyNumber(agg._sum.totalCost);
-        const newTotal = Number((toMoneyNumber(repair.labourCost) + newPartsCost).toFixed(2));
-        await tx.repairTask.update({
-          where: { id: repair.id },
-          data: { partsCost: toDecimal(newPartsCost), totalCost: toDecimal(newTotal) },
-        });
-      }
+    // If tied to a repair task, roll up repair partsCost + labourCost + externalRepairCost automatically
+    if (lockedRepair) {
+      const agg = await tx.stockMovement.aggregate({
+        where: { repairTaskId: lockedRepair.id, movementType: 'REPAIR_CONSUMPTION' },
+        _sum: { totalCost: true },
+      });
+      const newPartsCost = roundMoney(agg._sum.totalCost || ZERO);
+      const newTotal = roundMoney(
+        toDecimal(lockedRepair.labourCost).plus(newPartsCost).plus(toDecimal(lockedRepair.externalRepairCost || ZERO))
+      );
+      await tx.repairTask.update({
+        where: { id: lockedRepair.id },
+        data: { partsCost: newPartsCost, totalCost: newTotal },
+      });
     }
 
     return { movement, deduplicated: false };
@@ -329,18 +366,38 @@ async function listPurchaseOrders(query = {}) {
 
 async function createPurchaseOrder(payload, user, req) {
   const supplier = await prisma.supplier.findUnique({ where: { id: payload.supplierId } });
-  if (!supplier) throw errors.notFound('Supplier not found');
+  if (!supplier || !supplier.isActive) {
+    throw errors.unprocessable('Supplier not found or inactive.', 'INVALID_SUPPLIER');
+  }
 
-  const itemsData = payload.items.map((item) => ({
-    sparePartId: item.sparePartId,
-    orderedQuantity: toDecimal(item.orderedQuantity),
-    receivedQuantity: toDecimal(0),
-    unitCost: toDecimal(item.unitCost),
-    lineTotal: toDecimal(Number((Number(item.orderedQuantity) * Number(item.unitCost)).toFixed(2))),
-    notes: item.notes || null,
-  }));
+  const partIds = payload.items.map((i) => i.sparePartId);
+  if (new Set(partIds).size !== partIds.length) {
+    throw errors.badRequest('Duplicate sparePartId entries are not allowed in a purchase order.', 'DUPLICATE_SPARE_PART');
+  }
 
-  const totalAmount = itemsData.reduce((sum, i) => sum + toMoneyNumber(i.lineTotal), 0);
+  const activeParts = await prisma.sparePart.findMany({
+    where: { id: { in: partIds }, isActive: true },
+    select: { id: true },
+  });
+  if (activeParts.length !== partIds.length) {
+    throw errors.unprocessable('One or more spare parts do not exist or are inactive.', 'INVALID_SPARE_PART');
+  }
+
+  const itemsData = payload.items.map((item) => {
+    const qtyDec = toDecimal(item.orderedQuantity);
+    const unitDec = roundMoney(item.unitCost);
+    return {
+      sparePartId: item.sparePartId,
+      orderedQuantity: qtyDec,
+      receivedQuantity: ZERO,
+      unitCost: unitDec,
+      lineTotal: roundMoney(qtyDec.mul(unitDec)),
+      notes: item.notes || null,
+    };
+  });
+
+  const totalAmountDec = itemsData.reduce((sum, i) => sum.plus(i.lineTotal), ZERO);
+  const totalAmount = Number(roundMoney(totalAmountDec).toFixed(2));
 
   const created = await prisma.purchaseOrder.create({
     data: {
@@ -349,7 +406,7 @@ async function createPurchaseOrder(payload, user, req) {
       status: payload.status || 'ORDERED',
       orderedAt: payload.status === 'DRAFT' ? null : new Date(),
       expectedDate: payload.expectedDate ? new Date(payload.expectedDate) : null,
-      totalAmount: toDecimal(totalAmount),
+      totalAmount: roundMoney(totalAmountDec),
       notes: payload.notes || null,
       createdById: user?.id || null,
       items: { create: itemsData },
@@ -370,60 +427,84 @@ async function createPurchaseOrder(payload, user, req) {
 }
 
 async function receivePurchaseOrder(poId, payload, user, req) {
-  // Prevent duplicate stock receipts via idempotency key per PO receipt batch
-  const existingMovement = await prisma.stockMovement.findFirst({
-    where: {
-      purchaseOrderId: poId,
-      idempotencyKey: { startsWith: `po-receipt:${payload.idempotencyKey}:` },
-    },
-  });
-  if (existingMovement) {
-    const po = await prisma.purchaseOrder.findUnique({
-      where: { id: poId },
-      include: { supplier: true, items: { include: { sparePart: true } } },
-    });
-    return { purchaseOrder: po, deduplicated: true };
+  const recvItemIds = payload.items.map((i) => i.purchaseOrderItemId);
+  if (new Set(recvItemIds).size !== recvItemIds.length) {
+    throw errors.badRequest('Duplicate purchaseOrderItemId entries are not allowed in a single receipt.', 'DUPLICATE_PO_ITEM');
   }
 
-  const updatedPo = await prisma.$transaction(async (tx) => {
+  const txResult = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${poId}::uuid FOR UPDATE`;
+
+    // Prevent duplicate stock receipts atomically inside the locked transaction
+    const existingMovement = await tx.stockMovement.findFirst({
+      where: {
+        purchaseOrderId: poId,
+        idempotencyKey: { startsWith: `po-receipt:${payload.idempotencyKey}:` },
+      },
+    });
+    if (existingMovement) {
+      const po = await tx.purchaseOrder.findUnique({
+        where: { id: poId },
+        include: { supplier: true, items: { include: { sparePart: true } } },
+      });
+      return { purchaseOrder: po, receivedPartIds: [], deduplicated: true };
+    }
+
     const po = await tx.purchaseOrder.findUnique({
       where: { id: poId },
       include: { items: true },
     });
     if (!po) throw errors.notFound('Purchase order not found');
-    if (po.status === 'RECEIVED' || po.status === 'CANCELLED') {
-      throw errors.conflict(`Purchase order ${po.poCode} is already ${po.status}.`);
+    if (!['ORDERED', 'PARTIALLY_RECEIVED'].includes(po.status)) {
+      throw errors.conflict(
+        `Purchase order ${po.poCode} cannot be received while in ${po.status} status.`,
+        'INVALID_PO_STATUS'
+      );
     }
 
-    for (const recv of payload.items) {
+    // Validate all lines first and lock spare parts in deterministic UUID order to avoid deadlocks
+    const resolvedLines = payload.items.map((recv) => {
       const poItem = po.items.find((i) => i.id === recv.purchaseOrderItemId);
       if (!poItem) throw errors.notFound(`Purchase order item ${recv.purchaseOrderItemId} not found`);
 
-      const ordered = toMoneyNumber(poItem.orderedQuantity);
-      const already = toMoneyNumber(poItem.receivedQuantity);
-      const newReceived = Number((already + Number(recv.receivedQuantity)).toFixed(2));
-      if (newReceived > ordered + 0.001) {
-        throw errors.unprocessable(`Cannot receive ${recv.receivedQuantity} units; only ${(ordered - already).toFixed(2)} remaining on PO line.`
+      const orderedDec = toDecimal(poItem.orderedQuantity);
+      const alreadyDec = toDecimal(poItem.receivedQuantity);
+      const recvQtyDec = toDecimal(recv.receivedQuantity);
+      const newReceivedDec = alreadyDec.plus(recvQtyDec).toDecimalPlaces(2);
+      if (newReceivedDec.gt(orderedDec)) {
+        throw errors.unprocessable(
+          `Cannot receive ${recvQtyDec.toFixed(2)} units; only ${orderedDec.minus(alreadyDec).toFixed(2)} remaining on PO line.`
         );
       }
+      return { recv, poItem, recvQtyDec, newReceivedDec };
+    });
 
+    resolvedLines.sort((a, b) => a.poItem.sparePartId.localeCompare(b.poItem.sparePartId));
+    const receivedPartIds = [];
+
+    for (const { poItem, recvQtyDec, newReceivedDec } of resolvedLines) {
       const partRows = await tx.$queryRaw`
-        SELECT id, "currentStock" FROM spare_parts WHERE id = ${poItem.sparePartId}::uuid FOR UPDATE
+        SELECT id, "currentStock", "unitCost" FROM spare_parts WHERE id = ${poItem.sparePartId}::uuid FOR UPDATE
       `;
-      const currentStock = Number(partRows[0].currentStock);
-      const balanceAfter = Number((currentStock + Number(recv.receivedQuantity)).toFixed(2));
-      const unitCost = toMoneyNumber(poItem.unitCost);
+      const currentStockDec = toDecimal(partRows[0].currentStock);
+      const currentUnitCostDec = roundMoney(partRows[0].unitCost);
+      const recvUnitCostDec = roundMoney(poItem.unitCost);
+      const balanceAfterDec = currentStockDec.plus(recvQtyDec).toDecimalPlaces(2);
+      // Weighted-average unit cost for inventory valuation accuracy
+      const weightedUnitCost = balanceAfterDec.gt(ZERO)
+        ? currentStockDec.mul(currentUnitCostDec).plus(recvQtyDec.mul(recvUnitCostDec)).div(balanceAfterDec).toDecimalPlaces(2)
+        : recvUnitCostDec;
 
       await tx.stockMovement.create({
         data: {
           movementCode: generateBusinessCode('SM'),
           sparePartId: poItem.sparePartId,
           movementType: 'RECEIPT',
-          quantity: toDecimal(recv.receivedQuantity),
-          unitCost: toDecimal(unitCost),
-          totalCost: toDecimal(Number((Number(recv.receivedQuantity) * unitCost).toFixed(2))),
-          previousStock: toDecimal(currentStock),
-          balanceAfter: toDecimal(balanceAfter),
+          quantity: recvQtyDec,
+          unitCost: recvUnitCostDec,
+          totalCost: roundMoney(recvQtyDec.mul(recvUnitCostDec)),
+          previousStock: currentStockDec,
+          balanceAfter: balanceAfterDec,
           purchaseOrderId: poId,
           idempotencyKey: `po-receipt:${payload.idempotencyKey}:${poItem.id}`,
           referenceNo: payload.referenceNo || po.poCode,
@@ -434,21 +515,22 @@ async function receivePurchaseOrder(poId, payload, user, req) {
 
       await tx.sparePart.update({
         where: { id: poItem.sparePartId },
-        data: { currentStock: toDecimal(balanceAfter), unitCost: toDecimal(unitCost) },
+        data: { currentStock: balanceAfterDec, unitCost: weightedUnitCost },
       });
 
       await tx.purchaseOrderItem.update({
         where: { id: poItem.id },
-        data: { receivedQuantity: toDecimal(newReceived) },
+        data: { receivedQuantity: newReceivedDec },
       });
+      receivedPartIds.push(poItem.sparePartId);
     }
 
     const refreshedItems = await tx.purchaseOrderItem.findMany({ where: { purchaseOrderId: poId } });
-    const allReceived = refreshedItems.every(
-      (i) => toMoneyNumber(i.receivedQuantity) >= toMoneyNumber(i.orderedQuantity)
+    const allReceived = refreshedItems.every((i) =>
+      toDecimal(i.receivedQuantity).gte(toDecimal(i.orderedQuantity))
     );
 
-    return tx.purchaseOrder.update({
+    const updated = await tx.purchaseOrder.update({
       where: { id: poId },
       data: {
         status: allReceived ? 'RECEIVED' : 'PARTIALLY_RECEIVED',
@@ -456,14 +538,44 @@ async function receivePurchaseOrder(poId, payload, user, req) {
       },
       include: { supplier: true, items: { include: { sparePart: true } } },
     });
+
+    return { purchaseOrder: updated, receivedPartIds, deduplicated: false };
   });
 
-  // Notify mechanics whose repairs are WAITING_FOR_PARTS that stock arrived
+  if (txResult.deduplicated) {
+    return { purchaseOrder: txResult.purchaseOrder, deduplicated: true };
+  }
+
+  const updatedPo = txResult.purchaseOrder;
+
+  // Per Daksh's EXPENSE_ON_CONSUMPTION accounting policy (config/constants.js):
+  // Purchase order receipts increase spare parts inventory asset ONLY.
+  // SPARE_PARTS operating expense is recognized once when consumed on a repair/maintenance job.
+
+  // Notify only repairs WAITING_FOR_PARTS that match the received spare parts' equipment type (or unrestricted parts)
+  const receivedParts = await prisma.sparePart.findMany({
+    where: { id: { in: txResult.receivedPartIds } },
+    include: { compatibilities: { select: { equipmentTypeId: true } } },
+  });
+  const hasUnrestrictedPart = receivedParts.some((p) => p.compatibilities.length === 0);
+  const compatTypeIds = new Set(receivedParts.flatMap((p) => p.compatibilities.map((c) => c.equipmentTypeId)));
+  const receivedPartLabels = receivedParts.map((p) => `${p.partCode} (${p.name})`).join(', ');
+
   const waitingRepairs = await prisma.repairTask.findMany({
     where: { status: 'WAITING_FOR_PARTS' },
     include: { breakdownReport: { include: { equipment: true } } },
   });
-  for (const rep of waitingRepairs) {
+  const relevantRepairs = waitingRepairs.filter((rep) => {
+    const eqTypeId = rep.breakdownReport?.equipment?.equipmentTypeId;
+    if (hasUnrestrictedPart) return true;
+    if (eqTypeId && compatTypeIds.has(eqTypeId)) return true;
+    const note = (rep.requiredPartsNote || '').toLowerCase();
+    return receivedParts.some(
+      (p) => note.includes(p.partCode.toLowerCase()) || note.includes(p.name.toLowerCase())
+    );
+  });
+
+  for (const rep of relevantRepairs) {
     await notificationAdapter.sendNotification({
       eventType: 'SPARE_PARTS_RECEIVED',
       channel: 'IN_APP',
@@ -471,36 +583,11 @@ async function receivePurchaseOrder(poId, payload, user, req) {
       recipientType: 'MECHANIC',
       recipientId: rep.assignedMechanicId || null,
       recipientName: rep.assignedMechanicName || 'Mechanic Team',
-      message: `Spare parts received on ${updatedPo.poCode}. Repair ${rep.repairCode} (${rep.breakdownReport?.equipment?.equipmentCode}) may resume.`,
+      message: `Spare parts received on ${updatedPo.poCode} [${receivedPartLabels}]. Repair ${rep.repairCode} (${rep.breakdownReport?.equipment?.equipmentCode}) may resume.`,
       sourceEntityType: 'PurchaseOrder',
       sourceEntityId: updatedPo.id,
-      metadata: { repairCode: rep.repairCode },
+      metadata: { repairCode: rep.repairCode, receivedPartIds: txResult.receivedPartIds },
     });
-  }
-
-  // Sync idempotent SPARE_PARTS expense to Daksh's Finance module on receipt
-  const receiptBatchTotal = payload.items.reduce((sum, recv) => {
-    const line = updatedPo.items.find((i) => i.id === recv.purchaseOrderItemId);
-    return sum + Number(recv.receivedQuantity) * toMoneyNumber(line?.unitCost || 0);
-  }, 0);
-  if (receiptBatchTotal > 0) {
-    const expenseSync = await syncApprovedExpense({
-      sourceModule: 'ROHIT_SPARES',
-      sourceRecordId: `${poId}:${payload.idempotencyKey}`,
-      category: 'SPARE_PARTS',
-      amount: Number(receiptBatchTotal.toFixed(2)),
-      vendorName: updatedPo.supplier?.name || null,
-      billNumber: payload.referenceNo || updatedPo.poCode,
-      expenseDate: new Date(),
-      description: `Spare parts received against PO ${updatedPo.poCode} (${payload.idempotencyKey})`,
-      req,
-    });
-    if (expenseSync.expenseId) {
-      await prisma.purchaseOrder.update({
-        where: { id: poId },
-        data: { expenseId: expenseSync.expenseId, expenseSyncedAt: new Date() },
-      });
-    }
   }
 
   await auditAdapter.recordAudit({
@@ -508,11 +595,16 @@ async function receivePurchaseOrder(poId, payload, user, req) {
     action: 'PURCHASE_ORDER_RECEIVED',
     entityType: 'PurchaseOrder',
     entityId: poId,
-    afterData: { poCode: updatedPo.poCode, status: updatedPo.status, idempotencyKey: payload.idempotencyKey },
+    afterData: {
+      poCode: updatedPo.poCode,
+      status: updatedPo.status,
+      idempotencyKey: payload.idempotencyKey,
+      accountingPolicy: 'EXPENSE_ON_CONSUMPTION',
+    },
     req,
   });
 
-  return { purchaseOrder: updatedPo, waitingRepairsNotified: waitingRepairs.length, deduplicated: false };
+  return { purchaseOrder: updatedPo, waitingRepairsNotified: relevantRepairs.length, deduplicated: false };
 }
 
 

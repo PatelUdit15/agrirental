@@ -1,5 +1,6 @@
 import { prisma } from '../../config/db.js';
 import { Errors } from '../../shared/AppError.js';
+import { generateBusinessCode } from '../../shared/codeGen.js';
 import { roundMoney, roundQty } from '../../shared/decimal.js';
 
 /**
@@ -12,8 +13,7 @@ export async function createJobFromAssignment(assignment, tx = null) {
     throw Errors.badRequest('bookingId, farmerId, and operatorId are required to assign a field job');
   }
 
-  const count = await client.job.count();
-  const jobNumber = assignment.jobNumber || `JOB-${new Date().getUTCFullYear()}-${String(1001 + count).padStart(4, '0')}`;
+  const jobNumber = assignment.jobNumber || generateBusinessCode('JOB');
 
   const job = await client.job.create({
     data: {

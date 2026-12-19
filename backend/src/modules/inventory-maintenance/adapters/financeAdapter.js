@@ -70,7 +70,18 @@ export async function syncApprovedExpense({
       });
       return { synced: true, deduplicated: true, expenseId: found?.id || null, expenseNumber: found?.expenseNumber || null };
     }
-    console.warn('[financeAdapter] Non-blocking expense sync warning:', err.message);
-    return { synced: false, error: err.message };
+    console.error('[financeAdapter] Expense sync failed:', {
+      sourceModule,
+      sourceRecordId,
+      category,
+      amount: numericAmount,
+      error: err.message,
+    });
+    return {
+      synced: false,
+      failed: true,
+      error: err.message,
+      attemptedAt: new Date().toISOString(),
+    };
   }
 }

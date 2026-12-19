@@ -273,7 +273,7 @@ export default function OperatorJobExecutePage() {
         onClose={() => setPendingAction(null)}
         onConfirm={executeConfirm}
         title={pendingAction?.title}
-        description={pendingAction?.msg}
+        message={pendingAction?.msg}
         confirmLabel="Confirm"
         loading={transitionMut.isPending || resumeMut.isPending}
       />

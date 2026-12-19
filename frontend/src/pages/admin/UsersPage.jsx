@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, KeyRound, Power } from 'lucide-react';
+import { UserPlus, KeyRound, Power, ShieldOff, History } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import {
@@ -13,6 +13,8 @@ import {
   Pagination,
   StatusBadge,
   Modal,
+  Drawer,
+  ConfirmDialog,
   Input,
   ErrorState,
 } from '../../components/shared/index.js';
@@ -28,6 +30,8 @@ const ROLE_OPTIONS = [
   'MECHANIC',
 ].map((code) => ({ value: code, label: humanizeEnum(code) }));
 
+const INITIAL_CREATE_FORM = { name: '', email: '', phone: '', password: '', roleCode: 'ACCOUNTANT' };
+
 export default function UsersPage() {
   const toast = useToast();
   const qc = useQueryClient();
@@ -37,10 +41,26 @@ export default function UsersPage() {
   const [statusFilter, setStatusFilter] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', roleCode: 'ACCOUNTANT' });
+  const [form, setForm] = useState({ ...INITIAL_CREATE_FORM });
 
   const [resetTarget, setResetTarget] = useState(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [activityTarget, setActivityTarget] = useState(null);
+  const [statusConfirmTarget, setStatusConfirmTarget] = useState(null);
+  const [roleConfirmTarget, setRoleConfirmTarget] = useState(null);
+
+  const isStrongPassword = (pwd) =>
+    pwd.length >= 8 && /[A-Z]/.test(pwd) && /[a-z]/.test(pwd) && /[0-9]/.test(pwd);
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setForm({ ...INITIAL_CREATE_FORM });
+  };
+
+  const closeResetModal = () => {
+    setResetTarget(null);
+    setResetPassword('');
+  };
 
   const usersQuery = useQuery({
     queryKey: ['admin-users', page, search, roleFilter, statusFilter],
@@ -56,8 +76,7 @@ export default function UsersPage() {
     mutationFn: (payload) => unwrap(api.post('/admin/users', payload)),
     onSuccess: () => {
       toast.success('Staff account created');
-      setCreateOpen(false);
-      setForm({ name: '', email: '', phone: '', password: '', roleCode: 'ACCOUNTANT' });
+      closeCreateModal();
       qc.invalidateQueries({ queryKey: ['admin-users'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -67,6 +86,7 @@ export default function UsersPage() {
     mutationFn: ({ id, isActive }) => unwrap(api.patch(`/admin/users/${id}/status`, { isActive })),
     onSuccess: () => {
       toast.success('User status updated');
+      setStatusConfirmTarget(null);
       qc.invalidateQueries({ queryKey: ['admin-users'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -76,6 +96,7 @@ export default function UsersPage() {
     mutationFn: ({ id, roleCode }) => unwrap(api.patch(`/admin/users/${id}`, { roleCode })),
     onSuccess: () => {
       toast.success('Role updated');
+      setRoleConfirmTarget(null);
       qc.invalidateQueries({ queryKey: ['admin-users'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -86,10 +107,23 @@ export default function UsersPage() {
       unwrap(api.post(`/admin/users/${id}/reset-password`, { newPassword, mustChangePassword: true })),
     onSuccess: () => {
       toast.success('Password reset successfully; active sessions revoked.');
-      setResetTarget(null);
-      setResetPassword('');
+      closeResetModal();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const revokeMut = useMutation({
+    mutationFn: (id) => unwrap(api.post(`/admin/users/${id}/revoke-sessions`)),
+    onSuccess: (res) => {
+      toast.success(`Revoked ${res.revokedSessions} active session(s)`);
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const activityQuery = useQuery({
+    queryKey: ['admin-user-activity', activityTarget?.id],
+    queryFn: () => unwrap(api.get(`/admin/users/${activityTarget.id}/activity`)),
+    enabled: Boolean(activityTarget?.id),
   });
 
   return (
@@ -157,8 +191,14 @@ export default function UsersPage() {
                 render: (row) => (
                   <select
                     value={row.role}
-                    onChange={(e) => roleMut.mutate({ id: row.id, roleCode: e.target.value })}
-                    className="h-8 rounded-btn border border-border bg-card px-2 text-[13px] text-ink"
+                    disabled={roleMut.isPending && roleMut.variables?.id === row.id}
+                    onChange={(e) => {
+                      const nextRole = e.target.value;
+                      if (nextRole !== row.role) {
+                        setRoleConfirmTarget({ user: row, roleCode: nextRole });
+                      }
+                    }}
+                    className="h-8 rounded-btn border border-border bg-card px-2 text-[13px] text-ink disabled:opacity-50"
                   >
                     {ROLE_OPTIONS.map((o) => (
                       <option key={o.value} value={o.value}>
@@ -185,6 +225,23 @@ export default function UsersPage() {
                 render: (row) => (
                   <div className="inline-flex items-center gap-1.5">
                     <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={History}
+                      onClick={() => setActivityTarget(row)}
+                    >
+                      Activity
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={ShieldOff}
+                      loading={revokeMut.isPending && revokeMut.variables === row.id}
+                      onClick={() => revokeMut.mutate(row.id)}
+                    >
+                      Revoke
+                    </Button>
+                    <Button
                       variant="outline"
                       size="sm"
                       icon={KeyRound}
@@ -199,7 +256,8 @@ export default function UsersPage() {
                       variant={row.isActive ? 'ghost' : 'secondary'}
                       size="sm"
                       icon={Power}
-                      onClick={() => toggleMut.mutate({ id: row.id, isActive: !row.isActive })}
+                      loading={toggleMut.isPending && toggleMut.variables?.id === row.id}
+                      onClick={() => setStatusConfirmTarget(row)}
                     >
                       {row.isActive ? 'Deactivate' : 'Activate'}
                     </Button>
@@ -221,12 +279,12 @@ export default function UsersPage() {
       {/* Create User Modal */}
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         title="Create Staff Account"
         description="User shares the single Dharti ERP /login screen with role-based permissions."
         footer={
           <>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button variant="outline" onClick={closeCreateModal} disabled={createMut.isPending}>
               Cancel
             </Button>
             <Button
@@ -243,7 +301,7 @@ export default function UsersPage() {
                   toast.error('Please enter a valid email address');
                   return;
                 }
-                if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+                if (!isStrongPassword(password)) {
                   toast.error('Password must be at least 8 characters and include uppercase, lowercase, and a digit');
                   return;
                 }
@@ -287,18 +345,24 @@ export default function UsersPage() {
       {/* Reset Password Modal */}
       <Modal
         open={Boolean(resetTarget)}
-        onClose={() => setResetTarget(null)}
+        onClose={closeResetModal}
         title={`Reset Password — ${resetTarget?.name || ''}`}
         description="This will revoke all existing refresh sessions for this user."
         size="sm"
         footer={
           <>
-            <Button variant="outline" onClick={() => setResetTarget(null)}>
+            <Button variant="outline" onClick={closeResetModal} disabled={resetMut.isPending}>
               Cancel
             </Button>
             <Button
               loading={resetMut.isPending}
-              onClick={() => resetMut.mutate({ id: resetTarget.id, newPassword: resetPassword })}
+              onClick={() => {
+                if (!isStrongPassword(resetPassword)) {
+                  toast.error('Password must be at least 8 characters and include uppercase, lowercase, and a digit');
+                  return;
+                }
+                resetMut.mutate({ id: resetTarget.id, newPassword: resetPassword });
+              }}
             >
               Reset Password
             </Button>
@@ -314,6 +378,58 @@ export default function UsersPage() {
           onChange={(e) => setResetPassword(e.target.value)}
         />
       </Modal>
+
+      {/* Deactivate / Activate Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(statusConfirmTarget)}
+        onClose={() => setStatusConfirmTarget(null)}
+        title={statusConfirmTarget?.isActive ? `Deactivate ${statusConfirmTarget?.name || 'User'}?` : `Activate ${statusConfirmTarget?.name || 'User'}?`}
+        message={
+          statusConfirmTarget?.isActive
+            ? 'This will block login access for this staff account until reactivated.'
+            : 'This will restore login access for this staff account.'
+        }
+        variant={statusConfirmTarget?.isActive ? 'danger' : 'primary'}
+        confirmLabel={statusConfirmTarget?.isActive ? 'Deactivate' : 'Activate'}
+        loading={toggleMut.isPending}
+        onConfirm={() => toggleMut.mutate({ id: statusConfirmTarget.id, isActive: !statusConfirmTarget.isActive })}
+      />
+
+      {/* Role Change Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(roleConfirmTarget)}
+        onClose={() => setRoleConfirmTarget(null)}
+        title={`Change Role for ${roleConfirmTarget?.user?.name || 'User'}?`}
+        message={
+          roleConfirmTarget
+            ? `Reassign role from ${humanizeEnum(roleConfirmTarget.user.role)} to ${humanizeEnum(roleConfirmTarget.roleCode)}? This immediately changes their ERP permissions.`
+            : ''
+        }
+        variant="primary"
+        confirmLabel="Confirm Role Change"
+        loading={roleMut.isPending}
+        onConfirm={() => roleMut.mutate({ id: roleConfirmTarget.user.id, roleCode: roleConfirmTarget.roleCode })}
+      />
+
+      {/* Activity Drawer */}
+      <Drawer
+        open={Boolean(activityTarget)}
+        onClose={() => setActivityTarget(null)}
+        title={`Activity — ${activityTarget?.name || ''}`}
+        subtitle={activityTarget?.email || ''}
+      >
+        <DataTable
+          loading={activityQuery.isLoading}
+          data={activityQuery.data?.activity || []}
+          emptyTitle="No recorded actions yet"
+          columns={[
+            { key: 'createdAt', label: 'Timestamp (IST)', render: (r) => formatDateTimeIST(r.createdAt) },
+            { key: 'action', label: 'Action', render: (r) => <StatusBadge status="INFO" label={r.action} tone="info" /> },
+            { key: 'entityType', label: 'Entity' },
+            { key: 'module', label: 'Module', render: (r) => r.module || '—' },
+          ]}
+        />
+      </Drawer>
     </div>
   );
 }

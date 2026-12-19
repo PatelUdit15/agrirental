@@ -1,11 +1,18 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { prisma } from '../../config/db.js';
+import { ROLES } from '../../config/constants.js';
 import { env } from '../../config/env.js';
 import { Errors } from '../../shared/AppError.js';
 import { sendSuccess } from '../../shared/apiResponse.js';
 import { asyncHandler } from '../../shared/codeGen.js';
 import * as svc from './operator.service.js';
 import { getJobCompletionContract } from './operator.publicService.js';
+
+export const authorizeJobAccess = asyncHandler(async (req, _res, next) => {
+  await svc.loadAuthorizedJob(req.params.id, req.user);
+  next();
+});
 
 export const getDashboard = asyncHandler(async (req, res) => {
   const data = await svc.getOperatorDashboard(req.user);
@@ -74,6 +81,17 @@ export const recordAreaMeasurement = asyncHandler(async (req, res) => {
   return sendSuccess(res, data, 'Actual area measurement recorded');
 });
 
+export const reviewAreaMeasurement = asyncHandler(async (req, res) => {
+  const data = await svc.reviewAreaMeasurement({
+    jobId: req.params.id,
+    measurementId: req.params.measurementId,
+    data: req.body,
+    user: req.user,
+    req,
+  });
+  return sendSuccess(res, data, `Area measurement ${req.body.decision.toLowerCase()}`);
+});
+
 export const recordDowntime = asyncHandler(async (req, res) => {
   const data = await svc.recordDowntime({
     jobId: req.params.id,
@@ -96,25 +114,29 @@ export const approveDowntime = asyncHandler(async (req, res) => {
 });
 
 export const uploadJobPhotoFile = asyncHandler(async (req, res) => {
-  await svc.loadAuthorizedJob(req.params.id, req.user);
   if (!req.file) {
     throw Errors.badRequest('Photo file is required', 'FILE_REQUIRED');
   }
   const fileUrl = `/api/v1/operator/uploads/${path.basename(req.file.filename)}`;
-  const photo = await svc.addJobPhoto({
-    jobId: req.params.id,
-    data: {
-      category: req.body.category || 'FIELD_COMPLETION',
-      fileUrl,
-      fileName: req.file.originalname,
-      mimeType: req.file.mimetype,
-      sizeBytes: req.file.size,
-      caption: req.body.caption || null,
-    },
-    user: req.user,
-    req,
-  });
-  return sendSuccess(res, photo, 'Photo uploaded successfully', 201);
+  try {
+    const photo = await svc.addJobPhoto({
+      jobId: req.params.id,
+      data: {
+        category: req.body.category || 'FIELD_COMPLETION',
+        fileUrl,
+        fileName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        sizeBytes: req.file.size,
+        caption: req.body.caption || null,
+      },
+      user: req.user,
+      req,
+    });
+    return sendSuccess(res, photo, 'Photo uploaded successfully', 201);
+  } catch (err) {
+    await fs.promises.unlink(req.file.path).catch(() => {});
+    throw err;
+  }
 });
 
 export const addJobPhotoMetadata = asyncHandler(async (req, res) => {
@@ -128,9 +150,28 @@ export const addJobPhotoMetadata = asyncHandler(async (req, res) => {
 });
 
 export const serveUploadedFile = asyncHandler(async (req, res) => {
-  const safeName = path.basename(req.params.filename || '');
-  if (!safeName) throw Errors.badRequest('Invalid filename');
-  const fullPath = path.resolve(env.UPLOAD_DIR, safeName);
+  const rawName = String(req.params.filename || '');
+  const safeName = path.basename(rawName);
+  if (!safeName || safeName !== rawName || safeName.includes('\0') || safeName === '.' || safeName === '..') {
+    throw Errors.badRequest('Invalid filename');
+  }
+
+  const uploadRoot = path.resolve(env.UPLOAD_DIR);
+  const fullPath = path.resolve(uploadRoot, safeName);
+  if (!fullPath.startsWith(uploadRoot + path.sep)) {
+    throw Errors.forbidden('Access denied', 'INVALID_FILE_PATH');
+  }
+
+  const privilegedRoles = new Set([ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.ACCOUNTANT]);
+  if (!privilegedRoles.has(req.user.role)) {
+    const fileUrl = `/api/v1/operator/uploads/${safeName}`;
+    const photo = await prisma.jobPhoto.findFirst({ where: { fileUrl } });
+    if (!photo) {
+      throw Errors.forbidden('You are not authorized to access this file', 'FILE_ACCESS_DENIED');
+    }
+    await svc.loadAuthorizedJob(photo.jobId, req.user);
+  }
+
   if (!fs.existsSync(fullPath)) {
     throw Errors.notFound('Uploaded file not found');
   }

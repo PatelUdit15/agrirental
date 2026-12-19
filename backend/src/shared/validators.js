@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { Errors } from './AppError.js';
 
 /**
  * Validates any parseable ISO date string (YYYY-MM-DD or full ISO-8601 timestamp)
- * and rejects impossible calendar dates like 2026-02-31.
+ * and rejects impossible calendar dates like 2026-02-31 or 2026-02-31T10:00:00Z.
  */
 export function isValidDateString(val) {
   if (typeof val !== 'string' || !val.trim()) return false;
@@ -13,16 +14,18 @@ export function isValidDateString(val) {
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
+  // Verify calendar rollover did not happen for the YYYY-MM-DD date component
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() + 1 !== month ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return false;
+  }
   const parsed = new Date(s);
   if (Number.isNaN(parsed.getTime())) return false;
-  // Verify calendar rollover did not happen for YYYY-MM-DD inputs
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    return (
-      parsed.getUTCFullYear() === year &&
-      parsed.getUTCMonth() + 1 === month &&
-      parsed.getUTCDate() === day
-    );
-  }
   return true;
 }
 
@@ -46,7 +49,9 @@ export const loanInstallmentParamsSchema = z.object({
 });
 
 export const dateRangeQuerySchema = z.object({
-  period: z.enum(['today', 'week', 'season', 'custom']).optional(),
+  period: z
+    .enum(['today', 'yesterday', 'week', 'month', 'season', 'year', 'soybean', 'kharif', 'wheat', 'rabi', 'custom'])
+    .optional(),
   startDate: z
     .string()
     .trim()
@@ -62,10 +67,7 @@ export const dateRangeQuerySchema = z.object({
 export function parseOptionalQueryDate(val, label = 'date') {
   if (!val) return null;
   if (!isValidDateString(val)) {
-    const err = new Error(`Invalid ${label} query parameter`);
-    err.statusCode = 400;
-    err.code = 'INVALID_DATE_FILTER';
-    throw err;
+    throw Errors.badRequest(`Invalid ${label} query parameter`, 'INVALID_DATE_FILTER');
   }
   return new Date(val);
 }

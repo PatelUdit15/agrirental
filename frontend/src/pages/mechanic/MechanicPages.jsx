@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { Plus, ArrowLeft, CheckCircle2, AlertTriangle, Wrench, Boxes, Activity } from 'lucide-react';
@@ -280,8 +280,20 @@ export function RepairDetailPage() {
   const q = useQuery({ queryKey: ['repair', id], queryFn: () => unwrap(api.get(`/repairs/${id}`)) });
   const partsQ = useQuery({ queryKey: ['spare-parts'], queryFn: () => unwrap(api.get('/spare-parts')) });
 
-  const [form, setForm] = useState({ status: '', diagnosis: '', workPerformed: '', labourCost: '', safetyCheckApproved: false });
+  const rep = q.data;
+  const [form, setForm] = useState({ status: '', diagnosis: '', workPerformed: '', labourCost: '0', safetyCheckApproved: false });
   const [partForm, setPartForm] = useState({ sparePartId: '', quantity: '1', reason: 'Consumed during repair' });
+
+  useEffect(() => {
+    if (!rep?.id) return;
+    setForm({
+      status: rep.status || '',
+      diagnosis: rep.diagnosis || '',
+      workPerformed: rep.workPerformed || '',
+      labourCost: rep.labourCost !== null && rep.labourCost !== undefined ? String(rep.labourCost) : '0',
+      safetyCheckApproved: Boolean(rep.safetyCheckApproved),
+    });
+  }, [rep?.id]);
 
   const updateMut = useMutation({
     mutationFn: (p) => unwrap(api.patch(`/repairs/${id}`, p)),
@@ -308,7 +320,6 @@ export function RepairDetailPage() {
   if (q.isLoading) return <LoadingSkeleton rows={6} />;
   if (q.error) return <ErrorState message={extractErrorMessage(q.error)} onRetry={q.refetch} />;
 
-  const rep = q.data;
   const parts = partsQ.data?.items || [];
   const nextOptions = [rep.status, ...(rep.allowedNextStatuses || [])];
 
@@ -337,18 +348,18 @@ export function RepairDetailPage() {
               e.preventDefault();
               updateMut.mutate({
                 status: form.status || rep.status,
-                diagnosis: form.diagnosis || rep.diagnosis || undefined,
-                workPerformed: form.workPerformed || rep.workPerformed || undefined,
-                labourCost: form.labourCost !== '' ? Number(form.labourCost) : Number(rep.labourCost),
+                diagnosis: form.diagnosis,
+                workPerformed: form.workPerformed,
+                labourCost: form.labourCost !== '' ? Number(form.labourCost) : 0,
                 safetyCheckApproved: form.safetyCheckApproved || rep.safetyCheckApproved,
               });
             }}
             className="space-y-4 border-t border-border pt-4"
           >
             <Select label="Transition Status" value={form.status || rep.status} onChange={(e) => setForm({ ...form, status: e.target.value })} options={nextOptions.map((s) => ({ value: s, label: humanizeEnum(s) }))} />
-            <Textarea label="Diagnosis" defaultValue={rep.diagnosis || ''} onChange={(e) => setForm({ ...form, diagnosis: e.target.value })} />
-            <Textarea label="Work Performed" defaultValue={rep.workPerformed || ''} onChange={(e) => setForm({ ...form, workPerformed: e.target.value })} />
-            <Input label="Labour Cost (₹)" type="number" defaultValue={rep.labourCost} onChange={(e) => setForm({ ...form, labourCost: e.target.value })} />
+            <Textarea label="Diagnosis" value={form.diagnosis} onChange={(e) => setForm({ ...form, diagnosis: e.target.value })} />
+            <Textarea label="Work Performed" value={form.workPerformed} onChange={(e) => setForm({ ...form, workPerformed: e.target.value })} />
+            <Input label="Labour Cost (₹)" type="number" value={form.labourCost} onChange={(e) => setForm({ ...form, labourCost: e.target.value })} />
             <label className="flex items-center gap-2 text-[13px] font-medium text-ink">
               <input
                 type="checkbox"

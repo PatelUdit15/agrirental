@@ -167,9 +167,9 @@ export default function OperatorJobBreakdownPage() {
           })
         }
         title="Confirm Machine Breakdown Report?"
-        description="This will notify the Mechanic & Fleet Manager and mark the job INTERRUPTED while preserving recorded progress."
+        message="This will notify the Mechanic & Fleet Manager and mark the job INTERRUPTED while preserving recorded progress."
         confirmLabel="Submit Breakdown"
-        tone="danger"
+        variant="danger"
         loading={brkMut.isPending}
       />
     </div>

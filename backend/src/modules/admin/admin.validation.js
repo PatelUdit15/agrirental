@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ALL_ROLE_CODES } from '../../config/constants.js';
+import { isValidDateString } from '../../shared/validators.js';
 
 export const createUserSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -44,4 +45,26 @@ export const updateRolePermissionsSchema = z.object({
 export const updateSettingSchema = z.object({
   value: z.record(z.any()).or(z.array(z.any())).or(z.string()).or(z.number()).or(z.boolean()),
   description: z.string().trim().max(500).optional(),
+});
+
+export const listAuditLogsQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().positive().max(100).optional(),
+  action: z.string().trim().max(120).optional(),
+  entityType: z.string().trim().max(120).optional(),
+  actorEmail: z.string().trim().max(150).optional(),
+  actorRole: z.string().trim().max(60).optional(),
+  module: z.string().trim().max(60).optional(),
+  entityId: z.string().trim().max(120).optional(),
+  search: z.string().trim().max(150).optional(),
+  startDate: z
+    .string()
+    .trim()
+    .refine(isValidDateString, { message: 'Invalid startDate filter' })
+    .optional(),
+  endDate: z
+    .string()
+    .trim()
+    .refine(isValidDateString, { message: 'Invalid endDate filter' })
+    .optional(),
 });

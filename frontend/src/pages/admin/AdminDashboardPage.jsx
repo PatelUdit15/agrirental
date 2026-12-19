@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -78,19 +78,40 @@ export default function AdminDashboardPage({ endpoint = '/dashboard/owner', titl
     serviceCode: '',
     paymentMethod: '',
   });
+  const [debouncedTextFilters, setDebouncedTextFilters] = useState({
+    village: '',
+    equipmentCode: '',
+  });
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedTextFilters({
+        village: extraFilters.village.trim(),
+        equipmentCode: extraFilters.equipmentCode.trim(),
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [extraFilters.village, extraFilters.equipmentCode]);
+
+  const activeFilters = {
+    village: debouncedTextFilters.village,
+    equipmentCode: debouncedTextFilters.equipmentCode,
+    serviceCode: extraFilters.serviceCode,
+    paymentMethod: extraFilters.paymentMethod,
+  };
 
   const query = useQuery({
-    queryKey: ['dashboard', endpoint, dateFilter, extraFilters],
+    queryKey: ['dashboard', endpoint, dateFilter, activeFilters],
     queryFn: () => {
       const params = { period: dateFilter.period };
       if (dateFilter.period === 'custom' && dateFilter.startDate && dateFilter.endDate) {
         params.startDate = dateFilter.startDate;
         params.endDate = dateFilter.endDate;
       }
-      if (extraFilters.village) params.village = extraFilters.village;
-      if (extraFilters.equipmentCode) params.equipmentCode = extraFilters.equipmentCode;
-      if (extraFilters.serviceCode) params.serviceCode = extraFilters.serviceCode;
-      if (extraFilters.paymentMethod) params.paymentMethod = extraFilters.paymentMethod;
+      if (activeFilters.village) params.village = activeFilters.village;
+      if (activeFilters.equipmentCode) params.equipmentCode = activeFilters.equipmentCode;
+      if (activeFilters.serviceCode) params.serviceCode = activeFilters.serviceCode;
+      if (activeFilters.paymentMethod) params.paymentMethod = activeFilters.paymentMethod;
       return unwrap(api.get(endpoint, { params }));
     },
     enabled: dateFilter.period !== 'custom' || Boolean(dateFilter.startDate && dateFilter.endDate),
@@ -233,12 +254,14 @@ export default function AdminDashboardPage({ endpoint = '/dashboard/owner', titl
               <StatusBadge status="ACTIVE" label="LIVE DB" tone="success" />
             </div>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-              <StatCard title="Total Farmers" value={showVal(ls.totalFarmers)} icon={Users} />
-              <StatCard title="Active / Waitlisted Bookings" value={`${showVal(ls.activeBookings)} / ${showVal(ls.waitlistedBookings)}`} subtitle={`Completed: ${showVal(ls.completedBookings)}`} icon={CalendarClock} tone="info" />
-              <StatCard title="Available / In Use Fleet" value={`${showVal(ls.availableEquipment)} / ${showVal(ls.equipmentInUse)}`} subtitle={`Idle: ${showVal(ls.idleEquipment)} of ${showVal(ls.totalEquipment)}`} icon={Tractor} tone="success" />
-              <StatCard title="Maint. / Broken Fleet" value={`${showVal(ls.equipmentUnderMaintenance)} / ${showVal(ls.brokenEquipment)}`} icon={Wrench} tone={ls.brokenEquipment > 0 ? 'danger' : 'warning'} />
-              <StatCard title="Available Operators" value={`${showVal(ls.availableOperators)} / ${showVal(ls.totalOperators)}`} subtitle={`Active jobs: ${showVal(ls.activeFieldJobs)}`} icon={CheckCircle2} tone="success" />
-              <StatCard title="Overdue Tools / Low Spares" value={`${showVal(ls.overdueToolRentals)} / ${showVal(ls.criticalSparePartsAlerts)}`} icon={Package} tone={ls.criticalSparePartsAlerts > 0 ? 'danger' : 'warning'} />
+              <StatCard title="Farmers / Villages" value={`${showVal(ls.totalFarmers)} / ${showVal(ls.totalVillages)}`} subtitle={`Groups: ${showVal(ls.totalFarmerGroups)}`} icon={Users} />
+              <StatCard title="Inquiries (Pending)" value={`${showVal(ls.totalInquiries)} (${showVal(ls.pendingInquiries)})`} subtitle={`Confirmed: ${showVal(ls.confirmedBookings)}`} icon={CalendarClock} tone="info" />
+              <StatCard title="Active / Waitlisted Bookings" value={`${showVal(ls.activeBookings)} / ${showVal(ls.waitlistedBookings)}`} subtitle={`Done: ${showVal(ls.completedBookings)} · Cancel: ${showVal(ls.cancelledBookings)}`} icon={CalendarClock} tone="info" />
+              <StatCard title="Available / In Use Fleet" value={`${showVal(ls.availableEquipment)} / ${showVal(ls.equipmentInUse)}`} subtitle={`Reserved: ${showVal(ls.reservedEquipment)} · Idle: ${showVal(ls.idleEquipment)}`} icon={Tractor} tone="success" />
+              <StatCard title="Maint. / Broken Fleet" value={`${showVal(ls.equipmentUnderMaintenance)} / ${showVal(ls.brokenEquipment)}`} subtitle={`Overdue maint: ${showVal(ls.overdueMaintenance)}`} icon={Wrench} tone={ls.brokenEquipment > 0 || ls.overdueMaintenance > 0 ? 'danger' : 'warning'} />
+              <StatCard title="Operators (Avail / Unavail)" value={`${showVal(ls.availableOperators)} / ${showVal(ls.unavailableOperators)}`} subtitle={`Active: ${showVal(ls.activeFieldJobs)} · Int: ${showVal(ls.interruptedJobs)}`} icon={CheckCircle2} tone="success" />
+              <StatCard title="Active / Overdue Tools" value={`${showVal(ls.activeToolRentals)} / ${showVal(ls.overdueToolRentals)}`} icon={Package} tone={ls.overdueToolRentals > 0 ? 'warning' : 'default'} />
+              <StatCard title="Low Spare Parts" value={showVal(ls.criticalSparePartsAlerts)} subtitle={`Total fleet: ${showVal(ls.totalEquipment)}`} icon={AlertTriangle} tone={ls.criticalSparePartsAlerts > 0 ? 'danger' : 'success'} />
             </div>
           </section>
 

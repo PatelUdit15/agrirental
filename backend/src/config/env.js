@@ -25,6 +25,17 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+if (parsed.data.NODE_ENV === 'production') {
+  if (parsed.data.SEED_DEFAULT_ADMIN_PASSWORD === 'ChangeMe@12345') {
+    console.error('SECURITY ERROR: Default SEED_DEFAULT_ADMIN_PASSWORD ("ChangeMe@12345") must not be used in production.');
+    process.exit(1);
+  }
+  if (parsed.data.JWT_ACCESS_SECRET === parsed.data.JWT_REFRESH_SECRET) {
+    console.error('SECURITY ERROR: JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct in production.');
+    process.exit(1);
+  }
+}
+
 export const env = {
   ...parsed.data,
   isProd: parsed.data.NODE_ENV === 'production',

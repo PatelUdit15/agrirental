@@ -13,6 +13,15 @@ import {
   listUpstreamToolRentals,
   listUpstreamEquipmentCatalog,
 } from './upstreamAdapter.js';
+import { validate } from '../../middleware/validate.js';
+import { uuidParamSchema } from '../../shared/validators.js';
+import {
+  integrationEventSchema,
+  listEventsQuerySchema,
+  ingestIntegrationEvent,
+  retryProcessedEvent,
+  listProcessedEvents,
+} from './events.service.js';
 
 const router = Router();
 router.use(authenticate);
@@ -113,6 +122,37 @@ router.get(
   asyncHandler(async (_req, res) => {
     const items = await listUpstreamEquipmentCatalog();
     return sendSuccess(res, { items }, 'Upstream equipment catalog loaded');
+  })
+);
+
+// Durable integration events (idempotent ingestion + failed event retry)
+router.get(
+  '/events',
+  requirePermissions('finance:dashboard:read'),
+  validate({ query: listEventsQuerySchema }),
+  asyncHandler(async (req, res) => {
+    const result = await listProcessedEvents(req.query);
+    return sendSuccess(res, result, 'Processed integration events loaded');
+  })
+);
+
+router.post(
+  '/events',
+  validate({ body: integrationEventSchema }),
+  asyncHandler(async (req, res) => {
+    const event = await ingestIntegrationEvent({ data: req.body, req });
+    const statusCode = event.status === 'FAILED' ? 202 : 201;
+    return sendSuccess(res, event, `Integration event ${event.status.toLowerCase()}`, statusCode);
+  })
+);
+
+router.post(
+  '/events/:id/retry',
+  validate({ params: uuidParamSchema }),
+  asyncHandler(async (req, res) => {
+    const event = await retryProcessedEvent({ id: req.params.id, req });
+    const statusCode = event.status === 'FAILED' ? 202 : 200;
+    return sendSuccess(res, event, `Integration event retry status: ${event.status}`, statusCode);
   })
 );
 

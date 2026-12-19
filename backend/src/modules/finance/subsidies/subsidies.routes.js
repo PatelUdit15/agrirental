@@ -15,8 +15,9 @@ router.use(authenticate);
 router.get(
   '/',
   requirePermissions('finance:subsidies:read'),
-  asyncHandler(async (_req, res) => {
-    const result = await svc.listSubsidyClaims();
+  validate({ query: svc.listSubsidiesQuerySchema }),
+  asyncHandler(async (req, res) => {
+    const result = await svc.listSubsidyClaims(req.query);
     return sendSuccess(res, result, 'Subsidy claims loaded');
   })
 );

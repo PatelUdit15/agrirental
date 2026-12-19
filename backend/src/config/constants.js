@@ -51,12 +51,15 @@ export const STANDARD_SERVICE_RATES = Object.freeze({
 
 export const OPERATING_EXPENSE_CATEGORIES = [
   'DIESEL',
+  'LUBRICANTS',
   'MAINTENANCE',
   'REPAIRS',
   'SPARE_PARTS',
   'OPERATOR_WAGES',
   'TRANSPORTATION',
+  'INSURANCE',
   'LOAN_INTEREST',
+  'ADMINISTRATIVE',
   'OTHER_OPERATIONAL',
 ];
 
@@ -180,6 +183,31 @@ export const SYSTEM_SETTING_DEFAULTS = [
       standardDailyAvailableHours: 8,
       excludeMaintenanceHours: true,
       note: 'Utilization (%) = Utilized Hours / (Active Days × Standard Daily Available Hours − Maintenance Downtime Hours). Always labeled clearly in reports.',
+    },
+  },
+  {
+    key: 'payment_reminder_policy',
+    category: 'NOTIFICATIONS',
+    description: 'Configurable payment reminder timing and minimum interval between duplicate reminders.',
+    value: {
+      daysBeforeDue: 3,
+      remindOnDueDate: true,
+      followUpIntervalDays: 7,
+      daysBeforeMandiDate: 2,
+      defaultChannel: 'WHATSAPP',
+      defaultLanguage: 'hi',
+    },
+  },
+  {
+    key: 'numbering_and_fy_config',
+    category: 'FINANCE',
+    description: 'Document numbering prefixes and financial year configuration.',
+    value: {
+      invoicePrefix: 'INV',
+      receiptPrefix: 'PAY',
+      expensePrefix: 'EXP',
+      financialYearStartMonth: 4,
+      financialYearLabel: 'FY 2026-27',
     },
   },
 ];

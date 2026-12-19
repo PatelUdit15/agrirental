@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useParams } from 'react-router-dom';
 import { Plus, Landmark, CheckCircle2 } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -15,27 +16,43 @@ import {
   ErrorState,
   LoadingSkeleton,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINR, formatINRPrecise, todayIstIso } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINR, formatINRPrecise, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
+
+const getInitialLoanForm = () => ({
+  lenderName: '',
+  accountRef: '',
+  equipmentCodeSnapshot: '',
+  equipmentNameSnapshot: '',
+  principalAmount: '',
+  annualInterestRate: '9.5',
+  tenureMonths: '12',
+  startDate: todayIstIso(),
+  firstDueDate: todayIstIso(),
+});
+
+const getInitialPayForm = () => ({ paymentMethod: 'BANK_TRANSFER', paymentRef: '', paidAt: todayIstIso() });
 
 export default function LoansPage() {
+  const { id: routeLoanId } = useParams();
   const toast = useToast();
   const qc = useQueryClient();
+  const autoOpenedLoanIdRef = useRef(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedLoan, setSelectedLoan] = useState(null);
   const [payInst, setPayInst] = useState(null);
-  const [payForm, setPayForm] = useState({ paymentMethod: 'BANK_TRANSFER', paymentRef: '', paidAt: todayIstIso() });
+  const [payForm, setPayForm] = useState(getInitialPayForm);
 
-  const [form, setForm] = useState({
-    lenderName: '',
-    accountRef: '',
-    equipmentCodeSnapshot: '',
-    equipmentNameSnapshot: '',
-    principalAmount: '',
-    annualInterestRate: '9.5',
-    tenureMonths: '12',
-    startDate: todayIstIso(),
-    firstDueDate: todayIstIso(),
-  });
+  const [form, setForm] = useState(getInitialLoanForm);
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setForm(getInitialLoanForm());
+  };
+
+  const closePayModal = () => {
+    setPayInst(null);
+    setPayForm(getInitialPayForm());
+  };
 
   const query = useQuery({
     queryKey: ['loans'],
@@ -46,9 +63,13 @@ export default function LoansPage() {
     mutationFn: (payload) => unwrap(api.post('/finance/loans', payload)),
     onSuccess: () => {
       toast.success('Loan created with principal/interest EMI schedule');
-      setCreateOpen(false);
+      closeCreateModal();
       qc.invalidateQueries({ queryKey: ['loans'] });
+      qc.invalidateQueries({ queryKey: ['all-emis'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -58,16 +79,36 @@ export default function LoansPage() {
       unwrap(api.post(`/finance/loans/${loanId}/installments/${installmentId}/pay`, payload)),
     onSuccess: (res) => {
       toast.success('EMI paid — interest expensed, principal reduced liability');
-      setPayInst(null);
+      closePayModal();
       setSelectedLoan(res.loan);
       qc.invalidateQueries({ queryKey: ['loans'] });
+      qc.invalidateQueries({ queryKey: ['all-emis'] });
       qc.invalidateQueries({ queryKey: ['expenses'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
+      qc.invalidateQueries({ queryKey: ['equipment-performance'] });
+      qc.invalidateQueries({ queryKey: ['seasonal-comparison'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
   const loans = query.data?.items || [];
+
+  useEffect(() => {
+    if (!routeLoanId) {
+      autoOpenedLoanIdRef.current = null;
+      return;
+    }
+    if (loans.length > 0 && autoOpenedLoanIdRef.current !== routeLoanId) {
+      const match = loans.find((l) => l.id === routeLoanId);
+      if (match) {
+        setSelectedLoan(match);
+        autoOpenedLoanIdRef.current = routeLoanId;
+      }
+    }
+  }, [routeLoanId, loans]);
 
   return (
     <div>
@@ -165,26 +206,32 @@ export default function LoansPage() {
       {/* Create Loan Modal */}
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         title="Add Equipment Loan"
         description="Generates an exact monthly amortization schedule splitting principal and interest."
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeCreateModal} disabled={createMut.isPending}>Cancel</Button>
             <Button
               icon={Landmark}
               loading={createMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const startDateIso = safeIsoFromDateInput(form.startDate);
+                const firstDueDateIso = safeIsoFromDateInput(form.firstDueDate);
+                if (!startDateIso || !firstDueDateIso) {
+                  toast.error('Please select valid start and first EMI due dates');
+                  return;
+                }
                 createMut.mutate({
                   ...form,
                   principalAmount: Number(form.principalAmount),
                   annualInterestRate: Number(form.annualInterestRate),
                   tenureMonths: Number(form.tenureMonths),
-                  startDate: new Date(form.startDate).toISOString(),
-                  firstDueDate: new Date(form.firstDueDate).toISOString(),
-                })
-              }
+                  startDate: startDateIso,
+                  firstDueDate: firstDueDateIso,
+                });
+              }}
             >
               Create Loan & Schedule
             </Button>
@@ -207,7 +254,7 @@ export default function LoansPage() {
       {/* Pay EMI Modal */}
       <Modal
         open={Boolean(payInst)}
-        onClose={() => setPayInst(null)}
+        onClose={closePayModal}
         title={`Pay EMI #${payInst?.installmentNumber || ''}`}
         description={
           payInst
@@ -217,16 +264,21 @@ export default function LoansPage() {
         size="sm"
         footer={
           <>
-            <Button variant="outline" onClick={() => setPayInst(null)}>Cancel</Button>
+            <Button variant="outline" onClick={closePayModal} disabled={payMut.isPending}>Cancel</Button>
             <Button
               loading={payMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const paidAtIso = safeIsoFromDateInput(payForm.paidAt);
+                if (!paidAtIso) {
+                  toast.error('Please select a valid payment date');
+                  return;
+                }
                 payMut.mutate({
                   loanId: selectedLoan.id,
                   installmentId: payInst.id,
-                  payload: { ...payForm, paidAt: new Date(payForm.paidAt).toISOString() },
-                })
-              }
+                  payload: { ...payForm, paidAt: paidAtIso },
+                });
+              }}
             >
               Confirm Payment
             </Button>

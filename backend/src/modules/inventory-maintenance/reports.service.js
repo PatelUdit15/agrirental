@@ -1,5 +1,6 @@
 import { prisma } from '../../config/db.js';
 import { moneyNum as toMoneyNumber } from '../../shared/decimal.js';
+import { getIstDateParts, istMidnightToUtc } from '../../shared/dates.js';
 import { computeMaintenanceStatus } from './equipment.service.js';
 import * as schedulingAdapter from './adapters/schedulingAdapter.js';
 import { getFuelSummaryByGroup } from './fuel.service.js';
@@ -13,13 +14,15 @@ function getDateRangeFilter(query = {}) {
       ...(to ? { lte: new Date(to) } : {}),
     };
   }
-  if (period === 'today') {
-    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-    return { gte: start };
+  const parts = getIstDateParts(now);
+  const todayStart = istMidnightToUtc(parts.year, parts.month, parts.day);
+  if (period === 'today') return { gte: todayStart };
+  if (period === 'week') {
+    const diffToMonday = parts.dayOfWeek === 0 ? 6 : parts.dayOfWeek - 1;
+    return { gte: new Date(todayStart.getTime() - diffToMonday * 24 * 60 * 60 * 1000) };
   }
-  if (period === 'week') return { gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) };
-  if (period === 'month') return { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) };
-  if (period === 'season') return { gte: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) };
+  if (period === 'month') return { gte: istMidnightToUtc(parts.year, parts.month, 1) };
+  if (period === 'season') return { gte: new Date(todayStart.getTime() - 180 * 24 * 60 * 60 * 1000) };
   return null;
 }
 
@@ -123,7 +126,7 @@ async function getInventoryDashboard() {
     prisma.equipment.findMany({ where: { isActive: true }, include: { equipmentType: true } }),
     prisma.toolRental.findMany({ where: { status: { in: ['CHECKED_OUT', 'OVERDUE'] } } }),
     prisma.deposit.aggregate({ where: { status: 'HELD' }, _sum: { balanceHeld: true } }),
-    prisma.fuelLog.aggregate({ where: { status: 'RECORDED' }, _sum: { totalCost: true, litres: true } }),
+    prisma.fuelLog.aggregate({ where: { status: 'RECORDED', approvalStatus: 'APPROVED' }, _sum: { totalCost: true, litres: true } }),
     prisma.maintenanceSchedule.findMany({ where: { isActive: true }, include: { equipment: true } }),
     prisma.breakdownReport.count({ where: { resolvedAt: null } }),
     prisma.sparePart.findMany({ where: { isActive: true } }),
@@ -152,7 +155,13 @@ async function getInventoryDashboard() {
     }
     return schedStates.states[eq.id]?.reservationStatus === 'AVAILABLE';
   }).length;
-  const inUseCount = checkedOutCount; // Live heavy-machine IN_USE derives from Udit's scheduling service
+  const heavyInUseCount = equipment.filter(
+    (eq) =>
+      eq.category !== 'PORTABLE_TOOL' &&
+      eq.condition === 'ACTIVE' &&
+      schedStates.states[eq.id]?.reservationStatus === 'IN_USE'
+  ).length;
+  const inUseCount = checkedOutCount + heavyInUseCount;
 
   const computedSchedules = schedules.map((s) =>
     computeMaintenanceStatus(s.equipment.currentEngineHours, s.lastServiceHours, s.intervalHours, s.upcomingThreshold)
@@ -298,11 +307,28 @@ async function getReport(reportType, query = {}) {
         include: { equipment: { select: { equipmentCode: true, name: true } }, repairTask: true },
         orderBy: { reportedAt: 'desc' },
       });
-    case 'breakdown-frequency':
-      return prisma.breakdownReport.groupBy({
+    case 'breakdown-frequency': {
+      const grouped = await prisma.breakdownReport.groupBy({
         by: ['equipmentId'],
         _count: { id: true },
       });
+      const eqIds = grouped.map((g) => g.equipmentId);
+      const eqRows = eqIds.length
+        ? await prisma.equipment.findMany({
+            where: { id: { in: eqIds } },
+            select: { id: true, equipmentCode: true, name: true },
+          })
+        : [];
+      const eqMap = new Map(eqRows.map((e) => [e.id, e]));
+      return grouped
+        .map((g) => ({
+          equipmentId: g.equipmentId,
+          equipmentCode: eqMap.get(g.equipmentId)?.equipmentCode || null,
+          equipmentName: eqMap.get(g.equipmentId)?.name || null,
+          breakdownCount: g._count.id,
+        }))
+        .sort((a, b) => b.breakdownCount - a.breakdownCount);
+    }
     case 'repair-history':
     case 'repair-cost':
       return prisma.repairTask.findMany({

@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Send, Bell, MessageSquare } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { hasPermission } from '../../config/navigation.js';
 import {
   PageHeader,
   StatCard,
@@ -18,26 +20,56 @@ import {
   Textarea,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateTimeIST } from '../../utils/format.js';
+import { extractErrorMessage, formatDateTimeIST, humanizeKey } from '../../utils/format.js';
+
+const INITIAL_FORM = {
+  templateCode: 'BOOKING_CONFIRMED_HI',
+  eventType: 'BOOKING_CONFIRMED',
+  channel: 'WHATSAPP',
+  language: 'hi',
+  recipientType: 'FARMER',
+  recipientName: '',
+  recipientAddress: '',
+  message: '',
+};
+
+function extractPlaceholders(...texts) {
+  const keys = [];
+  for (const txt of texts) {
+    const matches = String(txt || '').match(/\{\{(\w+)\}\}/g) || [];
+    for (const m of matches) {
+      const k = m.replace(/[{}]/g, '');
+      if (!keys.includes(k)) keys.push(k);
+    }
+  }
+  return keys;
+}
+
+function renderTemplatePreview(templateText, variables) {
+  return String(templateText || '').replace(/\{\{(\w+)\}\}/g, (match, key) => {
+    const val = variables[key];
+    return val !== undefined && String(val).trim() !== '' ? String(val) : match;
+  });
+}
 
 export default function NotificationsPage() {
+  const { user } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
+  const canSend = hasPermission(user, ['notifications:send']);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [sendOpen, setSendOpen] = useState(false);
 
-  const [form, setForm] = useState({
-    templateCode: 'BOOKING_CONFIRMED_HI',
-    eventType: 'BOOKING_CONFIRMED',
-    channel: 'WHATSAPP',
-    language: 'hi',
-    recipientType: 'FARMER',
-    recipientName: '',
-    recipientAddress: '',
-    message: '',
-  });
+  const [form, setForm] = useState({ ...INITIAL_FORM });
+  const [templateVars, setTemplateVars] = useState({});
+
+  const resetSendModal = () => {
+    setSendOpen(false);
+    setForm({ ...INITIAL_FORM });
+    setTemplateVars({});
+  };
 
   const query = useQuery({
     queryKey: ['notifications', page, search, statusFilter],
@@ -62,7 +94,7 @@ export default function NotificationsPage() {
           ? `Notification ${ntf.code} logged as SIMULATED (no live SMS/WhatsApp provider configured).`
           : `Notification ${ntf.code} status: ${ntf.status}`
       );
-      setSendOpen(false);
+      resetSendModal();
       qc.invalidateQueries({ queryKey: ['notifications'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -71,6 +103,7 @@ export default function NotificationsPage() {
   const markReadMut = useMutation({
     mutationFn: (id) => unwrap(api.patch(`/notifications/${id}/read`)),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['notifications'] }),
+    onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
   const readAllMut = useMutation({
@@ -79,6 +112,7 @@ export default function NotificationsPage() {
       toast.success('All notifications marked as read');
       qc.invalidateQueries({ queryKey: ['notifications'] });
     },
+    onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
   const retryMut = useMutation({
@@ -94,6 +128,48 @@ export default function NotificationsPage() {
   const unreadCount = query.data?.unreadCount || 0;
   const templates = templatesQuery.data?.items || [];
 
+  const selectedTemplate = useMemo(
+    () => templates.find((t) => t.code === form.templateCode) || null,
+    [templates, form.templateCode]
+  );
+
+  const placeholders = useMemo(
+    () => (selectedTemplate ? extractPlaceholders(selectedTemplate.bodyTemplate, selectedTemplate.subject) : []),
+    [selectedTemplate]
+  );
+
+  const previewText = useMemo(
+    () => (selectedTemplate ? renderTemplatePreview(selectedTemplate.bodyTemplate, templateVars) : ''),
+    [selectedTemplate, templateVars]
+  );
+
+  const handleDispatch = () => {
+    const customMsg = form.message.trim();
+    if (!form.recipientName.trim()) {
+      toast.error('Recipient name is required');
+      return;
+    }
+    if (!customMsg && selectedTemplate) {
+      const missing = placeholders.filter((k) => !String(templateVars[k] ?? '').trim());
+      if (missing.length > 0) {
+        toast.error(`Please fill template variable(s): ${missing.join(', ')}`);
+        return;
+      }
+    }
+    const cleanVars = {};
+    for (const k of placeholders) {
+      cleanVars[k] = String(templateVars[k] ?? '').trim();
+    }
+    sendMut.mutate({
+      ...form,
+      recipientName: form.recipientName.trim(),
+      recipientAddress: form.recipientAddress.trim() || undefined,
+      templateCode: customMsg ? undefined : form.templateCode,
+      message: customMsg || undefined,
+      variables: customMsg ? undefined : cleanVars,
+    });
+  };
+
   return (
     <div>
       <PageHeader
@@ -107,9 +183,11 @@ export default function NotificationsPage() {
                 Mark All Read
               </Button>
             )}
-            <Button icon={Send} onClick={() => setSendOpen(true)}>
-              Send Notification
-            </Button>
+            {canSend && (
+              <Button icon={Send} onClick={() => setSendOpen(true)}>
+                Send Notification
+              </Button>
+            )}
           </>
         }
       />
@@ -148,7 +226,7 @@ export default function NotificationsPage() {
               { key: 'createdAt', label: 'Time (IST)', render: (r) => formatDateTimeIST(r.createdAt) },
               { key: 'eventType', label: 'Event' },
               { key: 'channel', label: 'Channel' },
-              { key: 'language', label: 'Lang', render: (r) => r.language.toUpperCase() },
+              { key: 'language', label: 'Lang', render: (r) => r.language?.toUpperCase() || '—' },
               { key: 'recipientName', label: 'Recipient' },
               { key: 'message', label: 'Message Preview', render: (r) => <span className="block max-w-xs truncate">{r.message}</span> },
               { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
@@ -159,12 +237,22 @@ export default function NotificationsPage() {
                 render: (r) => (
                   <div className="inline-flex gap-1.5">
                     {!r.isRead && (
-                      <Button variant="ghost" size="sm" onClick={() => markReadMut.mutate(r.id)}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        loading={markReadMut.isPending && markReadMut.variables === r.id}
+                        onClick={() => markReadMut.mutate(r.id)}
+                      >
                         Mark Read
                       </Button>
                     )}
                     {r.status === 'FAILED' && (
-                      <Button variant="secondary" size="sm" onClick={() => retryMut.mutate(r.id)}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={retryMut.isPending && retryMut.variables === r.id}
+                        onClick={() => retryMut.mutate(r.id)}
+                      >
                         Retry
                       </Button>
                     )}
@@ -193,7 +281,7 @@ export default function NotificationsPage() {
                 <p className="font-mono text-[13px] font-semibold text-ink">{tpl.code}</p>
                 <div className="flex gap-1.5">
                   <StatusBadge status="INFO" label={tpl.channel} tone="info" />
-                  <StatusBadge status="ACTIVE" label={tpl.language.toUpperCase()} tone="success" />
+                  <StatusBadge status="ACTIVE" label={tpl.language?.toUpperCase() || '—'} tone="success" />
                 </div>
               </div>
               <p className="mt-2 whitespace-pre-line text-[13px] text-muted">{tpl.bodyTemplate}</p>
@@ -204,23 +292,17 @@ export default function NotificationsPage() {
 
       <Modal
         open={sendOpen}
-        onClose={() => setSendOpen(false)}
+        onClose={resetSendModal}
         title="Trigger Shared Notification"
         description="Leave custom message blank to render the selected Hindi/English template."
         size="md"
         footer={
           <>
-            <Button variant="outline" onClick={() => setSendOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={resetSendModal} disabled={sendMut.isPending}>Cancel</Button>
             <Button
               icon={Send}
               loading={sendMut.isPending}
-              onClick={() =>
-                sendMut.mutate({
-                  ...form,
-                  templateCode: form.message ? undefined : form.templateCode,
-                  message: form.message || undefined,
-                })
-              }
+              onClick={handleDispatch}
             >
               Dispatch
             </Button>
@@ -240,6 +322,7 @@ export default function NotificationsPage() {
                 channel: tpl?.channel || form.channel,
                 language: tpl?.language || form.language,
               });
+              setTemplateVars({});
             }}
             options={templates.map((t) => ({ value: t.code, label: `${t.code} (${t.channel}/${t.language})` }))}
           />
@@ -261,6 +344,30 @@ export default function NotificationsPage() {
             <Input label="Recipient Name" required value={form.recipientName} onChange={(e) => setForm({ ...form, recipientName: e.target.value })} />
             <Input label="Phone / Email" value={form.recipientAddress} onChange={(e) => setForm({ ...form, recipientAddress: e.target.value })} />
           </div>
+          {!form.message.trim() && selectedTemplate && (
+            <div className="space-y-3 rounded-btn border border-border bg-app-bg p-3.5">
+              {placeholders.length > 0 && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {placeholders.map((key) => (
+                    <Input
+                      key={key}
+                      label={humanizeKey(key)}
+                      required
+                      placeholder={`{{${key}}}`}
+                      value={templateVars[key] || ''}
+                      onChange={(e) => setTemplateVars((prev) => ({ ...prev, [key]: e.target.value }))}
+                    />
+                  ))}
+                </div>
+              )}
+              <div>
+                <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-muted">Live Template Preview</p>
+                <p className="whitespace-pre-line rounded-btn border border-border bg-card p-2.5 text-[13px] text-ink">
+                  {previewText}
+                </p>
+              </div>
+            </div>
+          )}
           <Textarea
             label="Custom Message (Optional override)"
             rows={3}

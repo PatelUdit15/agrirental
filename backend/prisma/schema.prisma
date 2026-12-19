@@ -105,10 +105,12 @@ model AuditLog {
   actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
   actorEmail String?
   actorRole  String?
+  module     String?
   action     String
   entityType String
   entityId   String?
   reason     String?
+  requestRef String?
   beforeData Json?
   afterData  Json?
   ipAddress  String?
@@ -116,6 +118,8 @@ model AuditLog {
   createdAt  DateTime @default(now())
 
   @@index([actorId])
+  @@index([actorRole])
+  @@index([module])
   @@index([entityType, entityId])
   @@index([action])
   @@index([createdAt])
@@ -476,12 +480,15 @@ model FinancialTransaction {
 
 enum ExpenseCategory {
   DIESEL
+  LUBRICANTS
   MAINTENANCE
   REPAIRS
   SPARE_PARTS
   OPERATOR_WAGES
   TRANSPORTATION
+  INSURANCE
   LOAN_INTEREST
+  ADMINISTRATIVE
   OTHER_OPERATIONAL
   EQUIPMENT_PURCHASE
 }
@@ -494,6 +501,7 @@ enum ExpenseClass {
 enum ExpenseStatus {
   RECORDED
   APPROVED
+  REJECTED
   VOIDED
 }
 
@@ -523,6 +531,7 @@ model Expense {
   billNumber            String?
   expenseDate           DateTime
   status                ExpenseStatus       @default(APPROVED)
+  paymentStatus         String              @default("PAID")
   sourceModule          ExpenseSourceModule @default(MANUAL)
   sourceRecordId        String?
   description           String
@@ -532,6 +541,9 @@ model Expense {
   idempotencyKey        String?             @unique
   createdById           String?             @db.Uuid
   approvedById          String?             @db.Uuid
+  rejectedAt            DateTime?
+  rejectedById          String?             @db.Uuid
+  rejectionReason       String?
   voidedAt              DateTime?
   voidReason            String?
   createdAt             DateTime            @default(now())
@@ -723,6 +735,36 @@ enum DepositSettlementStatus {
   FORFEITED
 }
 
+enum ProcessedEventStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+  RETRYING
+}
+
+model ProcessedEvent {
+  id               String               @id @default(uuid()) @db.Uuid
+  eventId          String               @unique
+  eventType        String
+  sourceModule     String
+  sourceEntityType String?
+  sourceEntityRef  String?
+  eventVersion     Int                  @default(1)
+  eventTimestamp   DateTime             @default(now())
+  payload          Json                 @default("{}")
+  status           ProcessedEventStatus @default(RECEIVED)
+  resultRef        String?
+  errorMessage     String?
+  retryCount       Int                  @default(0)
+  processedAt      DateTime?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  @@index([eventType, status])
+  @@index([sourceModule, sourceEntityRef])
+  @@map("processed_events")
+}
+
 model DepositLedgerEntry {
   id                     String                  @id @default(uuid()) @db.Uuid
   settlementNumber       String                  @unique
@@ -793,6 +835,66 @@ model SubsidyClaim {
   @@index([status])
   @@index([equipmentId])
   @@map("subsidy_claims")
+}
+
+// ============================================================
+// SUPER ADMIN MASTER DATA & PRICING HISTORY (ADDITIVE)
+// ============================================================
+
+model Season {
+  id            String    @id @default(uuid()) @db.Uuid
+  code          String    @unique @db.VarChar(60)
+  name          String    @db.VarChar(120)
+  startMonthDay String    @map("start_month_day") @db.VarChar(5)
+  endMonthDay   String    @map("end_month_day") @db.VarChar(5)
+  startDate     DateTime? @map("start_date")
+  endDate       DateTime? @map("end_date")
+  description   String?
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  crops         Crop[]
+
+  @@index([isActive])
+  @@map("seasons")
+}
+
+model Crop {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(60)
+  name      String   @db.VarChar(120)
+  seasonId  String   @map("season_id") @db.Uuid
+  season    Season   @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  notes     String?
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([seasonId])
+  @@index([isActive])
+  @@map("crops")
+}
+
+model RentalRateHistory {
+  id              String    @id @default(uuid()) @db.Uuid
+  serviceId       String    @map("service_id") @db.Uuid
+  serviceCode     String    @map("service_code") @db.VarChar(60)
+  serviceName     String    @map("service_name") @db.VarChar(150)
+  previousRate    Decimal?  @map("previous_rate") @db.Decimal(14, 2)
+  newRate         Decimal   @map("new_rate") @db.Decimal(14, 2)
+  billingUnit     String    @map("billing_unit") @db.VarChar(30)
+  previousDeposit Decimal?  @map("previous_deposit") @db.Decimal(14, 2)
+  newDeposit      Decimal?  @map("new_deposit") @db.Decimal(14, 2)
+  effectiveFrom   DateTime  @default(now()) @map("effective_from")
+  effectiveTo     DateTime? @map("effective_to")
+  changeReason    String?   @map("change_reason")
+  changedById     String?   @map("changed_by_id") @db.Uuid
+  changedByEmail  String?   @map("changed_by_email") @db.VarChar(150)
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  @@index([serviceId, effectiveFrom])
+  @@index([serviceCode])
+  @@map("rental_rate_history")
 }
 
 // ============================================================

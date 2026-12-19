@@ -57,6 +57,12 @@ router.post(
   validate({ body: schema.areaMeasurementSchema }),
   ctrl.recordAreaMeasurement
 );
+router.post(
+  '/jobs/:id/area/:measurementId/review',
+  requirePermissions('operator:jobs:review'),
+  validate({ body: schema.areaReviewSchema }),
+  ctrl.reviewAreaMeasurement
+);
 
 // Downtime recording & manager approval
 router.post(
@@ -72,10 +78,11 @@ router.post(
   ctrl.approveDowntime
 );
 
-// Photos (multipart file upload via Daksh's uploadSingleDocument + metadata fallback)
+// Photos (authorize job ownership BEFORE writing file to disk)
 router.post(
   '/jobs/:id/photos/upload',
   requirePermissions('operator:jobs:execute'),
+  ctrl.authorizeJobAccess,
   uploadSingleDocument,
   ctrl.uploadJobPhotoFile
 );

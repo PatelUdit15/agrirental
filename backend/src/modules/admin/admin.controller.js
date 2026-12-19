@@ -69,3 +69,13 @@ export const getAuditLogs = asyncHandler(async (req, res) => {
   const result = await adminService.listAuditLogs(req.query);
   return sendSuccess(res, result, 'Audit logs fetched');
 });
+
+export const revokeSessions = asyncHandler(async (req, res) => {
+  const result = await adminService.revokeUserSessions({ id: req.params.id, req });
+  return sendSuccess(res, result, 'Active user sessions revoked');
+});
+
+export const getUserActivity = asyncHandler(async (req, res) => {
+  const result = await adminService.getUserActivity(req.params.id);
+  return sendSuccess(res, result, 'User activity history loaded');
+});

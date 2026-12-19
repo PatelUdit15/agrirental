@@ -32,6 +32,16 @@ import {
   Truck,
   ShoppingCart,
   FileSpreadsheet,
+  TrendingUp,
+  CalendarRange,
+  RotateCcw,
+  CalendarClock,
+  Scale,
+  UserCircle,
+  MapPin,
+  Ruler,
+  Sprout,
+  Handshake,
 } from 'lucide-react';
 
 /**
@@ -40,7 +50,7 @@ import {
  */
 export const NAV_GROUPS = [
   {
-    label: 'Owner & Admin',
+    label: 'Overview',
     items: [
       {
         label: 'Owner Dashboard',
@@ -48,6 +58,75 @@ export const NAV_GROUPS = [
         icon: LayoutDashboard,
         permissions: ['admin:dashboard:read'],
       },
+      {
+        label: 'Owner Analytics',
+        to: '/admin/analytics',
+        icon: TrendingUp,
+        permissions: ['admin:dashboard:read'],
+      },
+      {
+        label: 'Machine Performance',
+        to: '/admin/equipment-performance',
+        icon: Tractor,
+        permissions: ['reports:read'],
+      },
+      {
+        label: 'Seasonal Comparison',
+        to: '/admin/seasonal-reports',
+        icon: CalendarRange,
+        permissions: ['reports:read'],
+      },
+    ],
+  },
+  {
+    label: 'Master Data',
+    items: [
+      {
+        label: 'Villages',
+        to: '/admin/villages',
+        icon: MapPin,
+        permissions: ['admin:settings:read'],
+      },
+      {
+        label: 'Area Conversions',
+        to: '/admin/area-conversions',
+        icon: Ruler,
+        permissions: ['admin:settings:read'],
+      },
+      {
+        label: 'Crops & Seasons',
+        to: '/admin/crops-seasons',
+        icon: Sprout,
+        permissions: ['admin:settings:read'],
+      },
+      {
+        label: 'Equipment Categories',
+        to: '/admin/equipment-categories',
+        icon: Layers,
+        permissions: ['admin:settings:read'],
+      },
+    ],
+  },
+  {
+    label: 'Pricing & Contracts',
+    items: [
+      {
+        label: 'Rental Pricing',
+        to: '/admin/rental-pricing',
+        icon: IndianRupee,
+        permissions: ['admin:settings:read'],
+      },
+      {
+        label: 'Group Pricing',
+        to: '/admin/group-pricing',
+        icon: Handshake,
+        permissions: ['admin:settings:read'],
+      },
+    ],
+  },
+  {
+    label: 'Access & Governance',
+    items: [
       {
         label: 'Staff Users',
         to: '/admin/users',
@@ -75,7 +154,7 @@ export const NAV_GROUPS = [
     ],
   },
   {
-    label: 'Finance & Accounting',
+    label: 'Finance & Khata',
     items: [
       {
         label: 'Finance Dashboard',
@@ -90,7 +169,7 @@ export const NAV_GROUPS = [
         permissions: ['finance:invoices:read'],
       },
       {
-        label: 'Payments',
+        label: 'Payments & Advances',
         to: '/finance/payments',
         icon: CreditCard,
         permissions: ['finance:payments:read'],
@@ -107,6 +186,29 @@ export const NAV_GROUPS = [
         icon: Wallet,
         permissions: ['finance:khata:read'],
       },
+      {
+        label: 'Tool Deposits',
+        to: '/finance/deposits',
+        icon: Wallet,
+        permissions: ['finance:deposits:read'],
+      },
+      {
+        label: 'Deposit Refunds',
+        to: '/finance/refunds',
+        icon: RotateCcw,
+        permissions: ['finance:deposits:read'],
+      },
+      {
+        label: 'Reconciliation',
+        to: '/finance/reconciliation',
+        icon: Scale,
+        permissions: ['finance:dashboard:read'],
+      },
+    ],
+  },
+  {
+    label: 'Operations Finance',
+    items: [
       {
         label: 'Expenses',
         to: '/finance/expenses',
@@ -126,16 +228,16 @@ export const NAV_GROUPS = [
         permissions: ['finance:loans:read'],
       },
       {
+        label: 'EMI Schedule',
+        to: '/finance/emi',
+        icon: CalendarClock,
+        permissions: ['finance:loans:read'],
+      },
+      {
         label: 'Subsidies',
         to: '/finance/subsidies',
         icon: BadgePercent,
         permissions: ['finance:subsidies:read'],
-      },
-      {
-        label: 'Tool Deposits',
-        to: '/finance/deposits',
-        icon: Wallet,
-        permissions: ['finance:deposits:read'],
       },
     ],
   },
@@ -182,6 +284,11 @@ export const NAV_GROUPS = [
         to: '/notifications',
         icon: Bell,
         permissions: ['notifications:read'],
+      },
+      {
+        label: 'My Profile',
+        to: '/profile',
+        icon: UserCircle,
       },
     ],
   },

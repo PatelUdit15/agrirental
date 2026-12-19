@@ -33,9 +33,30 @@ function isManagerReviewer(user) {
 function isAssignedToOperator(job, user) {
   if (job.operatorUserId && job.operatorUserId === user.id) return true;
   if (job.operatorId && user.employeeCode && job.operatorId === user.employeeCode) return true;
-  if (job.resources?.some((r) => r.operatorUserId === user.id)) return true;
-  if (job.segments?.some((s) => s.operatorUserId === user.id)) return true;
+  if (job.resources?.some((r) => r.operatorUserId === user.id || (user.employeeCode && r.operatorId === user.employeeCode))) return true;
+  if (job.segments?.some((s) => s.operatorUserId === user.id || (user.employeeCode && s.operatorId === user.employeeCode))) return true;
   return false;
+}
+
+function buildOperatorOwnershipFilter(user) {
+  return {
+    OR: [
+      { operatorUserId: user.id },
+      ...(user.employeeCode ? [{ operatorId: user.employeeCode }] : []),
+      { resources: { some: { operatorUserId: user.id } } },
+      { segments: { some: { operatorUserId: user.id } } },
+      ...(user.employeeCode ? [{ segments: { some: { operatorId: user.employeeCode } } }] : []),
+    ],
+  };
+}
+
+function assertJobMutable(job, actionLabel = 'modify') {
+  if (['COMPLETED', 'CANCELLED'].includes(job.status)) {
+    throw Errors.unprocessable(
+      `Cannot ${actionLabel} on a closed job (status: ${job.status}).`,
+      'JOB_ALREADY_CLOSED'
+    );
+  }
 }
 
 export async function loadAuthorizedJob(jobId, user, { requireOwnerOperator = false } = {}) {
@@ -71,7 +92,15 @@ export async function loadAuthorizedJob(jobId, user, { requireOwnerOperator = fa
 }
 
 function assertNotSelfApproval(job, user, actionLabel) {
-  if (user.role === ROLES.OPERATOR || (job.operatorUserId && job.operatorUserId === user.id)) {
+  const matchesOperatorId = Boolean(
+    job.operatorId && user.employeeCode && job.operatorId === user.employeeCode
+  );
+  if (
+    user.role === ROLES.OPERATOR ||
+    (job.operatorUserId && job.operatorUserId === user.id) ||
+    (!job.operatorUserId && matchesOperatorId) ||
+    matchesOperatorId
+  ) {
     throw Errors.forbidden(
       `Operators cannot self-approve ${actionLabel}. Fleet Manager or Super Admin review is required.`,
       'SELF_APPROVAL_FORBIDDEN'
@@ -80,6 +109,14 @@ function assertNotSelfApproval(job, user, actionLabel) {
 }
 
 export async function recalculateJobWorkHours(jobId, client = prisma) {
+  // Always hold a transaction-scoped FOR UPDATE lock on the parent job row so concurrent
+  // recalculations cannot insert duplicate NULL-segment approved_work_hours rows.
+  if (client === prisma) {
+    return prisma.$transaction((tx) => recalculateJobWorkHours(jobId, tx));
+  }
+
+  await client.$queryRaw`SELECT id FROM "jobs" WHERE id = ${jobId}::uuid FOR UPDATE`;
+
   const job = await client.job.findUnique({
     where: { id: jobId },
     include: {
@@ -87,6 +124,7 @@ export async function recalculateJobWorkHours(jobId, client = prisma) {
       downtimes: true,
       areaMeasurements: { orderBy: { recordedAt: 'desc' }, take: 1 },
       segments: { orderBy: { segmentNumber: 'asc' } },
+      verification: true,
     },
   });
   if (!job) return null;
@@ -109,28 +147,57 @@ export async function recalculateJobWorkHours(jobId, client = prisma) {
   let totalDowntimeHours = ZERO;
   let approvedNonBillableEngineRunning = ZERO;
   let approvedDowntimeHours = ZERO;
+  let hasPartialDowntime = false;
 
   for (const dt of job.downtimes) {
     const dur = toDecimal(dt.durationHours || 0);
     totalDowntimeHours = totalDowntimeHours.plus(dur);
     if (dt.approvalStatus === 'APPROVED' && dt.proposedTreatment !== 'BILLABLE') {
-      approvedDowntimeHours = approvedDowntimeHours.plus(dur);
-      // Avoid double-deduction: only subtract downtime from engine meter hours if engine was running
+      // Documented rule: PARTIAL downtime splits 50% non-billable / 50% billable since no override column exists.
+      const nonBillablePortion = dt.proposedTreatment === 'PARTIAL' ? roundQty(dur.mul('0.5')) : dur;
+      if (dt.proposedTreatment === 'PARTIAL') hasPartialDowntime = true;
+      approvedDowntimeHours = approvedDowntimeHours.plus(nonBillablePortion);
+      // Avoid double-deduction when engine meter hours are used: only subtract engine-running downtime.
       if (dt.engineRunning) {
-        approvedNonBillableEngineRunning = approvedNonBillableEngineRunning.plus(dur);
+        approvedNonBillableEngineRunning = approvedNonBillableEngineRunning.plus(nonBillablePortion);
       }
     }
   }
 
   let elapsedWorkingHours = ZERO;
-  if (job.startedAt) {
-    const endRef = job.completedAt || job.interruptedAt || new Date();
+  if (job.segments && job.segments.length > 0) {
+    const nowMs = Date.now();
+    let totalMs = 0;
+    for (const seg of job.segments) {
+      const startMs = new Date(seg.startedAt).getTime();
+      const endMs = seg.endedAt
+        ? new Date(seg.endedAt).getTime()
+        : job.completedAt
+        ? new Date(job.completedAt).getTime()
+        : job.status === 'PAUSED' && job.pausedAt
+        ? new Date(job.pausedAt).getTime()
+        : job.status === 'INTERRUPTED' && job.interruptedAt
+        ? new Date(job.interruptedAt).getTime()
+        : nowMs;
+      if (endMs > startMs) totalMs += endMs - startMs;
+    }
+    elapsedWorkingHours = roundQty(totalMs / (1000 * 60 * 60));
+  } else if (job.startedAt) {
+    const endRef =
+      job.completedAt ||
+      (job.status === 'INTERRUPTED' ? job.interruptedAt : null) ||
+      (job.status === 'PAUSED' ? job.pausedAt : null) ||
+      new Date();
     const diffHrs = Math.max(0, (endRef.getTime() - job.startedAt.getTime()) / (1000 * 60 * 60));
     elapsedWorkingHours = roundQty(diffHrs);
   }
 
-  const baseHours = engineHours.gt(ZERO) ? engineHours : elapsedWorkingHours;
-  const rawBillable = baseHours.minus(approvedNonBillableEngineRunning);
+  const hasEngineMeter = engineHours.gt(ZERO);
+  const baseHours = hasEngineMeter ? engineHours : elapsedWorkingHours;
+  // When using engine meter readings, deduct only engine-running non-billable downtime.
+  // When falling back to wall-clock elapsed hours (no meter readings), deduct all approved non-billable downtime.
+  const deductibleDowntime = hasEngineMeter ? approvedNonBillableEngineRunning : approvedDowntimeHours;
+  const rawBillable = baseHours.minus(deductibleDowntime);
   const approvedBillableHours = roundQty(rawBillable.lt(ZERO) ? ZERO : rawBillable);
   const approvedPayableHours = approvedBillableHours;
 
@@ -152,16 +219,32 @@ export async function recalculateJobWorkHours(jobId, client = prisma) {
     where: { jobId: job.id, operatorId: job.operatorId, segmentId: null },
   });
 
-  const payload = {
-    engineHours,
-    elapsedWorkingHours,
-    totalDowntimeHours: roundQty(totalDowntimeHours),
-    approvedNonBillableDowntimeHrs: roundQty(approvedDowntimeHours),
-    approvedBillableHours,
-    approvedPayableHours,
-    expectedChargeAmount,
-    approvalStatus: job.downtimes.some((d) => d.approvalStatus === 'PENDING') ? 'PENDING' : 'APPROVED',
-  };
+  const hasPendingDowntime = job.downtimes.some((d) => d.approvalStatus === 'PENDING');
+  const isManagerApproved = Boolean(existing?.approvedById && existing?.approvalStatus === 'APPROVED');
+  const isVerifiedOrManagerApproved =
+    !hasPendingDowntime && (job.verification?.status === 'VERIFIED' || isManagerApproved);
+
+  const payload = isManagerApproved
+    ? {
+        // Preserve manager dispute-resolved hours & charge; only keep diagnostic totals fresh.
+        engineHours,
+        elapsedWorkingHours,
+        totalDowntimeHours: roundQty(totalDowntimeHours),
+        approvedNonBillableDowntimeHrs: roundQty(approvedDowntimeHours),
+      }
+    : {
+        engineHours,
+        elapsedWorkingHours,
+        totalDowntimeHours: roundQty(totalDowntimeHours),
+        approvedNonBillableDowntimeHrs: roundQty(approvedDowntimeHours),
+        approvedBillableHours,
+        approvedPayableHours,
+        expectedChargeAmount,
+        approvalStatus: isVerifiedOrManagerApproved ? 'APPROVED' : 'PENDING',
+        ...(hasPartialDowntime && !existing?.calculationNotes
+          ? { calculationNotes: 'PARTIAL downtime treated as 50% non-billable / 50% billable.' }
+          : {}),
+      };
 
   const summary = existing
     ? await client.approvedWorkHours.update({ where: { id: existing.id }, data: payload })
@@ -176,7 +259,7 @@ export async function recalculateJobWorkHours(jobId, client = prisma) {
       });
 
   // Keep pending verification preview synchronized if not yet finalized/disputed
-  const verification = await client.jobVerification.findUnique({ where: { jobId: job.id } });
+  const verification = job.verification;
   if (verification && verification.status === 'PENDING') {
     await client.jobVerification.update({
       where: { id: verification.id },
@@ -193,15 +276,7 @@ export async function recalculateJobWorkHours(jobId, client = prisma) {
 }
 
 export async function getOperatorDashboard(user) {
-  const where = isManagerReviewer(user)
-    ? {}
-    : {
-        OR: [
-          { operatorUserId: user.id },
-          ...(user.employeeCode ? [{ operatorId: user.employeeCode }] : []),
-          { resources: { some: { operatorUserId: user.id } } },
-        ],
-      };
+  const where = isManagerReviewer(user) ? {} : buildOperatorOwnershipFilter(user);
 
   const jobs = await prisma.job.findMany({
     where,
@@ -251,15 +326,15 @@ export async function getOperatorDashboard(user) {
     _sum: { approvedPayableHours: true },
   });
 
+  const notificationOr = [
+    { recipientId: user.id },
+    ...(user.employeeCode ? [{ recipientId: user.employeeCode }] : []),
+  ];
+  if (isManagerReviewer(user)) {
+    notificationOr.push({ recipientType: 'FLEET_MANAGER' }, { recipientType: 'MECHANIC_AND_FLEET' });
+  }
   const notifications = await prisma.notification.findMany({
-    where: {
-      OR: [
-        { recipientId: user.id },
-        ...(user.employeeCode ? [{ recipientId: user.employeeCode }] : []),
-        { recipientType: 'OPERATOR' },
-        { triggerModule: 'OPERATOR' },
-      ],
-    },
+    where: { OR: notificationOr },
     orderBy: { createdAt: 'desc' },
     take: 8,
   });
@@ -285,15 +360,7 @@ export async function getOperatorDashboard(user) {
 }
 
 export async function listOperatorJobs(user, query = {}) {
-  const where = isManagerReviewer(user)
-    ? {}
-    : {
-        OR: [
-          { operatorUserId: user.id },
-          ...(user.employeeCode ? [{ operatorId: user.employeeCode }] : []),
-          { resources: { some: { operatorUserId: user.id } } },
-        ],
-      };
+  const where = isManagerReviewer(user) ? {} : buildOperatorOwnershipFilter(user);
 
   if (query.status) {
     const statuses = String(query.status)
@@ -339,13 +406,12 @@ export async function getOperatorJobDetail(jobId, user) {
 }
 
 export async function transitionJob({ jobId, data, user, req }) {
-  const job = await loadAuthorizedJob(jobId, user);
-  const allowedNext = VALID_TRANSITIONS[job.status] || [];
+  await loadAuthorizedJob(jobId, user);
 
-  if (!allowedNext.includes(data.toStatus)) {
-    throw Errors.unprocessable(
-      `Invalid job status transition from ${job.status} to ${data.toStatus}`,
-      'INVALID_JOB_TRANSITION'
+  if (data.toStatus === 'CANCELLED' && user.role === ROLES.OPERATOR) {
+    throw Errors.forbidden(
+      'Operators cannot cancel jobs. Fleet Manager or Super Admin approval is required.',
+      'CANCEL_FORBIDDEN'
     );
   }
 
@@ -361,44 +427,68 @@ export async function transitionJob({ jobId, data, user, req }) {
   }
 
   const now = new Date();
-  const updateData = { status: data.toStatus };
+  const { updated, previousStatus } = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${jobId}::uuid FOR UPDATE`;
+    const job = await tx.job.findUnique({
+      where: { id: jobId },
+      include: { resources: true },
+    });
+    if (!job) throw Errors.notFound('Assigned job not found', 'JOB_NOT_FOUND');
 
-  if (data.toStatus === 'DISPATCHED') updateData.dispatchedAt = now;
-  if (data.toStatus === 'ARRIVED') {
-    updateData.arrivedAt = now;
-    if (data.arrivalNotes) updateData.arrivalNotes = data.arrivalNotes;
-    if (data.arrivalLatitude != null && data.arrivalLongitude != null) {
-      if (!data.locationConsentGiven) {
-        throw Errors.unprocessable(
-          'Explicit location consent is required before saving coordinates.',
-          'LOCATION_CONSENT_REQUIRED'
-        );
-      }
-      updateData.arrivalLatitude = data.arrivalLatitude;
-      updateData.arrivalLongitude = data.arrivalLongitude;
-      updateData.locationConsentGiven = true;
+    const allowedNext = VALID_TRANSITIONS[job.status] || [];
+    if (!allowedNext.includes(data.toStatus)) {
+      throw Errors.unprocessable(
+        `Invalid job status transition from ${job.status} to ${data.toStatus}`,
+        'INVALID_JOB_TRANSITION'
+      );
     }
-  }
-  if (data.toStatus === 'IN_PROGRESS') {
-    if (!job.startedAt) updateData.startedAt = now;
-    updateData.pausedAt = null;
-  }
-  if (data.toStatus === 'PAUSED') updateData.pausedAt = now;
-  if (data.toStatus === 'INTERRUPTED') {
-    updateData.interruptedAt = now;
-    updateData.interruptionReason = data.interruptionReason;
-    if (data.remainingWorkNotes) updateData.remainingWorkNotes = data.remainingWorkNotes;
-  }
-  if (data.toStatus === 'CANCELLED') {
-    updateData.cancelledAt = now;
-    updateData.cancellationReason = data.cancellationReason || data.notes || 'Cancelled';
-  }
 
-  const updated = await prisma.$transaction(async (tx) => {
+    const updateData = { status: data.toStatus };
+    if (data.toStatus === 'DISPATCHED') updateData.dispatchedAt = now;
+    if (data.toStatus === 'ARRIVED') {
+      updateData.arrivedAt = now;
+      if (data.arrivalNotes) updateData.arrivalNotes = data.arrivalNotes;
+      if (data.arrivalLatitude != null && data.arrivalLongitude != null) {
+        if (!data.locationConsentGiven) {
+          throw Errors.unprocessable(
+            'Explicit location consent is required before saving coordinates.',
+            'LOCATION_CONSENT_REQUIRED'
+          );
+        }
+        updateData.arrivalLatitude = data.arrivalLatitude;
+        updateData.arrivalLongitude = data.arrivalLongitude;
+        updateData.locationConsentGiven = true;
+      }
+    }
+    if (data.toStatus === 'IN_PROGRESS') {
+      if (!job.startedAt) updateData.startedAt = now;
+      updateData.pausedAt = null;
+    }
+    if (data.toStatus === 'PAUSED') updateData.pausedAt = now;
+    if (data.toStatus === 'INTERRUPTED') {
+      updateData.interruptedAt = now;
+      updateData.interruptionReason = data.interruptionReason;
+      if (data.remainingWorkNotes) updateData.remainingWorkNotes = data.remainingWorkNotes;
+    }
+    if (data.toStatus === 'CANCELLED') {
+      updateData.cancelledAt = now;
+      updateData.cancellationReason = data.cancellationReason || data.notes || 'Cancelled';
+    }
+
     const row = await tx.job.update({
       where: { id: job.id },
       data: updateData,
     });
+
+    if (job.status === 'PENDING_VERIFICATION' && data.toStatus === 'IN_PROGRESS') {
+      const existingVer = await tx.jobVerification.findUnique({ where: { jobId: job.id } });
+      if (existingVer) {
+        await tx.jobVerification.update({
+          where: { id: existingVer.id },
+          data: { status: 'PENDING', verifiedAt: null },
+        });
+      }
+    }
 
     if (data.toStatus === 'IN_PROGRESS') {
       const activeSeg = await tx.jobExecutionSegment.findFirst({
@@ -489,31 +579,35 @@ export async function transitionJob({ jobId, data, user, req }) {
       afterData: { status: data.toStatus, notes: data.notes || null },
     });
 
-    return row;
+    return { updated: row, previousStatus: job.status };
   });
 
   const uditNotification = await notifyUditBookingImpact({
     job: updated,
-    fromStatus: job.status,
+    fromStatus: previousStatus,
     toStatus: data.toStatus,
     reason: data.interruptionReason || data.cancellationReason || data.notes,
   });
 
-  return { job: await loadAuthorizedJob(job.id, user), uditNotification };
+  return { job: await loadAuthorizedJob(updated.id, user), uditNotification };
 }
 
 export async function recordMeterReading({ jobId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
-  const start = roundQty(data.startReading);
-  const end = data.endReading != null ? roundQty(data.endReading) : null;
+  assertJobMutable(job, 'record meter readings');
 
-  if (end !== null && end.lt(start)) {
+  const validEquipmentIds = new Set([
+    ...job.resources.map((r) => r.equipmentId).filter(Boolean),
+    ...job.segments.flatMap((s) => [s.primaryEquipmentId, s.attachmentEquipmentId]).filter(Boolean),
+  ]);
+  if (validEquipmentIds.size > 0 && !validEquipmentIds.has(data.equipmentId)) {
     throw Errors.unprocessable(
-      'End meter reading cannot be less than start meter reading.',
-      'INVALID_METER_READING'
+      `Equipment ${data.equipmentId} is not assigned to job ${job.jobNumber}.`,
+      'EQUIPMENT_NOT_ASSIGNED_TO_JOB'
     );
   }
 
+  const start = roundQty(data.startReading);
   const rohitComparison = await fetchRohitEquipmentMeter(data.equipmentId);
   if (
     rohitComparison.authoritativeReading != null &&
@@ -525,13 +619,33 @@ export async function recordMeterReading({ jobId, data, user, req }) {
     );
   }
 
-  const usage = end !== null ? roundQty(end.minus(start)) : null;
-
-  const existing = await prisma.jobMeterReading.findFirst({
-    where: { jobId: job.id, equipmentId: data.equipmentId, segmentId: data.segmentId || null },
-  });
-
   const reading = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${job.id}::uuid FOR UPDATE`;
+    const freshJob = await tx.job.findUnique({ where: { id: job.id }, select: { status: true } });
+    assertJobMutable(freshJob, 'record meter readings');
+
+    const existing = await tx.jobMeterReading.findFirst({
+      where: { jobId: job.id, equipmentId: data.equipmentId, segmentId: data.segmentId || null },
+    });
+
+    const end =
+      data.endReading === undefined
+        ? existing?.endReading != null
+          ? roundQty(existing.endReading)
+          : null
+        : data.endReading !== null
+        ? roundQty(data.endReading)
+        : null;
+
+    if (end !== null && end.lt(start)) {
+      throw Errors.unprocessable(
+        'End meter reading cannot be less than start meter reading.',
+        'INVALID_METER_READING'
+      );
+    }
+
+    const usage = end !== null ? roundQty(end.minus(start)) : null;
+
     const row = existing
       ? await tx.jobMeterReading.update({
           where: { id: existing.id },
@@ -539,13 +653,18 @@ export async function recordMeterReading({ jobId, data, user, req }) {
             startReading: start,
             endReading: end,
             engineUsageHours: usage,
-            endRecordedAt: end !== null ? new Date() : existing.endRecordedAt,
+            endRecordedAt: data.endReading != null ? new Date() : existing.endRecordedAt,
             startPhotoUrl: data.startPhotoUrl ?? existing.startPhotoUrl,
             endPhotoUrl: data.endPhotoUrl ?? existing.endPhotoUrl,
             rohitAuthoritativeReading: rohitComparison.authoritativeReading != null
               ? roundQty(rohitComparison.authoritativeReading)
               : existing.rohitAuthoritativeReading,
             rohitComparisonNote: rohitComparison.note,
+            correctionStatus: 'RECORDED',
+            proposedCorrectedStart: null,
+            proposedCorrectedEnd: null,
+            correctionReason: null,
+            correctionRequestedById: null,
           },
         })
       : await tx.jobMeterReading.create({
@@ -586,7 +705,9 @@ export async function recordMeterReading({ jobId, data, user, req }) {
 }
 
 export async function requestMeterCorrection({ jobId, readingId, data, user, req }) {
-  await loadAuthorizedJob(jobId, user);
+  const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'request meter corrections');
+
   const reading = await prisma.jobMeterReading.findFirst({ where: { id: readingId, jobId } });
   if (!reading) throw Errors.notFound('Meter reading not found');
 
@@ -620,18 +741,36 @@ export async function requestMeterCorrection({ jobId, readingId, data, user, req
 
 export async function reviewMeterCorrection({ jobId, readingId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'review meter corrections');
   assertNotSelfApproval(job, user, 'meter reading corrections');
 
-  const reading = await prisma.jobMeterReading.findFirst({ where: { id: readingId, jobId } });
-  if (!reading) throw Errors.notFound('Meter reading not found');
-
   const updated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${job.id}::uuid FOR UPDATE`;
+    const reading = await tx.jobMeterReading.findFirst({ where: { id: readingId, jobId } });
+    if (!reading) throw Errors.notFound('Meter reading not found');
+
+    if (reading.correctionStatus !== 'CORRECTION_REQUESTED') {
+      throw Errors.unprocessable(
+        'Meter reading does not have a pending correction request.',
+        'NO_PENDING_CORRECTION'
+      );
+    }
+    if (reading.correctionRequestedById && reading.correctionRequestedById === user.id) {
+      throw Errors.forbidden(
+        'You cannot review your own meter correction request.',
+        'SELF_APPROVAL_FORBIDDEN'
+      );
+    }
+
     const start = data.decision === 'APPROVED' && reading.proposedCorrectedStart != null
       ? reading.proposedCorrectedStart
       : reading.startReading;
     const end = data.decision === 'APPROVED' && reading.proposedCorrectedEnd != null
       ? reading.proposedCorrectedEnd
       : reading.endReading;
+    if (end != null && toDecimal(end).lt(toDecimal(start))) {
+      throw Errors.unprocessable('Corrected end reading cannot be less than start reading.', 'INVALID_METER_READING');
+    }
     const usage = end != null ? roundQty(toDecimal(end).minus(toDecimal(start))) : reading.engineUsageHours;
 
     const row = await tx.jobMeterReading.update({
@@ -663,6 +802,8 @@ export async function reviewMeterCorrection({ jobId, readingId, data, user, req 
 
 export async function recordAreaMeasurement({ jobId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'record area measurements');
+
   const actual = roundQty(data.actualAreaAcres);
   const estimated = roundQty(job.estimatedAcres);
 
@@ -710,8 +851,48 @@ export async function recordAreaMeasurement({ jobId, data, user, req }) {
   return measurement;
 }
 
+export async function reviewAreaMeasurement({ jobId, measurementId, data, user, req }) {
+  const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'review area measurements');
+  assertNotSelfApproval(job, user, 'area discrepancy reviews');
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${job.id}::uuid FOR UPDATE`;
+    const measurement = await tx.jobAreaMeasurement.findFirst({ where: { id: measurementId, jobId } });
+    if (!measurement) throw Errors.notFound('Area measurement not found');
+    if (measurement.reviewStatus !== 'PENDING') {
+      throw Errors.unprocessable('Area measurement is not pending review.', 'AREA_NOT_PENDING_REVIEW');
+    }
+    if (measurement.recordedById && measurement.recordedById === user.id) {
+      throw Errors.forbidden('You cannot review your own area measurement.', 'SELF_APPROVAL_FORBIDDEN');
+    }
+
+    const row = await tx.jobAreaMeasurement.update({
+      where: { id: measurement.id },
+      data: {
+        reviewStatus: data.decision,
+        reviewedById: user.id,
+        reviewedAt: new Date(),
+        reviewNotes: data.reviewNotes ?? null,
+      },
+    });
+    await recalculateJobWorkHours(job.id, tx);
+    await recordAuditLog({
+      req,
+      tx,
+      action: `JOB_AREA_${data.decision}`,
+      entityType: 'JobAreaMeasurement',
+      entityId: row.id,
+      afterData: row,
+    });
+    return row;
+  });
+}
+
 export async function recordDowntime({ jobId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'record downtime');
+
   const startTime = new Date(data.startTime);
   const endTime = data.endTime ? new Date(data.endTime) : null;
 
@@ -722,24 +903,28 @@ export async function recordDowntime({ jobId, data, user, req }) {
     throw Errors.unprocessable('Downtime endTime must be after startTime', 'INVALID_DOWNTIME_WINDOW');
   }
 
-  // Prevent overlapping downtime intervals on the same job
-  const existing = await prisma.jobDowntime.findMany({ where: { jobId: job.id } });
-  const checkEnd = endTime || new Date(startTime.getTime() + 24 * 60 * 60 * 1000);
-  for (const dt of existing) {
-    const dtEnd = dt.endTime || new Date(dt.startTime.getTime() + 24 * 60 * 60 * 1000);
-    if (dt.startTime < checkEnd && dtEnd > startTime) {
-      throw Errors.conflict(
-        `Downtime overlaps with existing downtime window (${dt.startTime.toISOString()}). Overlapping downtime cannot be counted twice.`,
-        'OVERLAPPING_DOWNTIME'
-      );
-    }
-  }
-
   const durationHours = endTime
     ? roundQty((endTime.getTime() - startTime.getTime()) / (1000 * 60 * 60))
     : ZERO;
 
   const downtime = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${job.id}::uuid FOR UPDATE`;
+    const freshJob = await tx.job.findUnique({ where: { id: job.id }, select: { status: true } });
+    assertJobMutable(freshJob, 'record downtime');
+
+    // Prevent overlapping downtime intervals on the same job (checked atomically under row lock)
+    const existing = await tx.jobDowntime.findMany({ where: { jobId: job.id } });
+    const checkEnd = endTime || new Date(startTime.getTime() + 24 * 60 * 60 * 1000);
+    for (const dt of existing) {
+      const dtEnd = dt.endTime || new Date(dt.startTime.getTime() + 24 * 60 * 60 * 1000);
+      if (dt.startTime < checkEnd && dtEnd > startTime) {
+        throw Errors.conflict(
+          `Downtime overlaps with existing downtime window (${dt.startTime.toISOString()}). Overlapping downtime cannot be counted twice.`,
+          'OVERLAPPING_DOWNTIME'
+        );
+      }
+    }
+
     const row = await tx.jobDowntime.create({
       data: {
         jobId: job.id,
@@ -773,6 +958,7 @@ export async function recordDowntime({ jobId, data, user, req }) {
 
 export async function approveDowntime({ jobId, downtimeId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'approve downtime');
   assertNotSelfApproval(job, user, 'downtime adjustments');
 
   const dt = await prisma.jobDowntime.findFirst({ where: { id: downtimeId, jobId } });
@@ -806,6 +992,7 @@ export async function approveDowntime({ jobId, downtimeId, data, user, req }) {
 
 export async function addJobPhoto({ jobId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'upload photos');
   const photo = await prisma.jobPhoto.create({
     data: {
       jobId: job.id,
@@ -847,6 +1034,27 @@ export async function submitVerification({ jobId, data, user, req }) {
     throw Errors.unprocessable('Verification method must be specified.', 'VERIFICATION_METHOD_REQUIRED');
   }
 
+  if (data.status === 'VERIFIED' && data.verificationMethod === 'MANAGER_OVERRIDE' && user.role === ROLES.OPERATOR) {
+    throw Errors.forbidden(
+      'Operators cannot use MANAGER_OVERRIDE verification method.',
+      'MANAGER_OVERRIDE_FORBIDDEN'
+    );
+  }
+
+  if (data.status === 'VERIFIED' && data.verificationMethod === 'FARMER_OTP_SIMULATED' && !data.verificationCode) {
+    throw Errors.unprocessable(
+      'Verification code is required for FARMER_OTP_SIMULATED verification.',
+      'VERIFICATION_CODE_REQUIRED'
+    );
+  }
+
+  if (data.status === 'VERIFIED' && data.verificationMethod === 'ONSCREEN_SIGNATURE' && !data.farmerSignatureData) {
+    throw Errors.unprocessable(
+      'Farmer signature data is required for ONSCREEN_SIGNATURE verification.',
+      'SIGNATURE_REQUIRED'
+    );
+  }
+
   const result = await prisma.$transaction(async (tx) => {
     const summary = await recalculateJobWorkHours(job.id, tx);
     const latestArea = await tx.jobAreaMeasurement.findFirst({
@@ -857,6 +1065,7 @@ export async function submitVerification({ jobId, data, user, req }) {
     const existingVer = await tx.jobVerification.findUnique({ where: { jobId: job.id } });
     const history = Array.isArray(existingVer?.approvalHistory) ? [...existingVer.approvalHistory] : [];
     const now = new Date();
+    const hasManagerOverride = Boolean(existingVer?.correctedByManagerId);
 
     history.push({
       action: data.status,
@@ -881,10 +1090,18 @@ export async function submitVerification({ jobId, data, user, req }) {
         verifiedAt: data.status === 'VERIFIED' ? now : null,
         verifiedByOperatorId: user.id,
         approvalHistory: history,
-        actualAreaAcres: latestArea?.actualAreaAcres ?? job.estimatedAcres,
-        approvedBillableHours: summary?.approvedBillableHours ?? ZERO,
-        approvedDowntimeHours: summary?.approvedNonBillableDowntimeHrs ?? ZERO,
-        expectedChargeAmount: summary?.expectedChargeAmount ?? ZERO,
+        actualAreaAcres: hasManagerOverride
+          ? existingVer.actualAreaAcres
+          : latestArea?.actualAreaAcres ?? job.estimatedAcres,
+        approvedBillableHours: hasManagerOverride
+          ? existingVer.approvedBillableHours
+          : summary?.approvedBillableHours ?? ZERO,
+        approvedDowntimeHours: hasManagerOverride
+          ? existingVer.approvedDowntimeHours
+          : summary?.approvedNonBillableDowntimeHrs ?? ZERO,
+        expectedChargeAmount: hasManagerOverride
+          ? existingVer.expectedChargeAmount
+          : summary?.expectedChargeAmount ?? ZERO,
       },
       create: {
         jobId: job.id,
@@ -961,6 +1178,7 @@ export async function submitVerification({ jobId, data, user, req }) {
 
 export async function resolveDispute({ jobId, data, user, req }) {
   const job = await loadAuthorizedJob(jobId, user);
+  assertJobMutable(job, 'resolve disputes');
   assertNotSelfApproval(job, user, 'disputed financial measurements');
 
   const existingVer = await prisma.jobVerification.findUnique({ where: { jobId: job.id } });
@@ -1154,16 +1372,41 @@ export async function resumeInterruptedJob({ jobId, data, user, req }) {
     throw Errors.unprocessable('Only INTERRUPTED jobs can be resumed with a new segment', 'JOB_NOT_INTERRUPTED');
   }
 
+  const isReassigningOperator = Boolean(
+    (data.operatorId && data.operatorId !== job.operatorId) ||
+    (data.operatorUserId && data.operatorUserId !== job.operatorUserId) ||
+    (data.operatorNameSnapshot && data.operatorNameSnapshot !== job.operatorNameSnapshot)
+  );
+  const isReassigningEquipment = Boolean(
+    data.primaryEquipmentId || data.primaryEquipmentCode || data.attachmentEquipmentId
+  );
+  if (user.role === ROLES.OPERATOR && (isReassigningOperator || isReassigningEquipment)) {
+    throw Errors.forbidden(
+      'Operators cannot reassign operator or equipment when resuming an interrupted job.',
+      'REASSIGNMENT_FORBIDDEN'
+    );
+  }
+
   const now = new Date();
   const updated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${job.id}::uuid FOR UPDATE`;
+    const freshJob = await tx.job.findUnique({ where: { id: job.id } });
+    if (!freshJob || freshJob.status !== 'INTERRUPTED') {
+      throw Errors.unprocessable('Only INTERRUPTED jobs can be resumed with a new segment', 'JOB_NOT_INTERRUPTED');
+    }
+
+    const nextOperatorId = data.operatorId || freshJob.operatorId;
+    const nextOperatorUserId = data.operatorUserId !== undefined ? data.operatorUserId : freshJob.operatorUserId;
+    const nextOperatorName = data.operatorNameSnapshot || freshJob.operatorNameSnapshot;
+
     const segCount = await tx.jobExecutionSegment.count({ where: { jobId: job.id } });
     const segment = await tx.jobExecutionSegment.create({
       data: {
         jobId: job.id,
         segmentNumber: segCount + 1,
-        operatorId: data.operatorId || job.operatorId,
-        operatorUserId: data.operatorUserId ?? job.operatorUserId,
-        operatorNameSnapshot: data.operatorNameSnapshot || job.operatorNameSnapshot,
+        operatorId: nextOperatorId,
+        operatorUserId: nextOperatorUserId,
+        operatorNameSnapshot: nextOperatorName,
         primaryEquipmentId: data.primaryEquipmentId ?? null,
         primaryEquipmentCode: data.primaryEquipmentCode ?? null,
         attachmentEquipmentId: data.attachmentEquipmentId ?? null,
@@ -1175,7 +1418,17 @@ export async function resumeInterruptedJob({ jobId, data, user, req }) {
 
     await tx.job.update({
       where: { id: job.id },
-      data: { status: 'IN_PROGRESS', pausedAt: null },
+      data: {
+        status: 'IN_PROGRESS',
+        pausedAt: null,
+        ...(isReassigningOperator
+          ? {
+              operatorId: nextOperatorId,
+              operatorUserId: nextOperatorUserId,
+              operatorNameSnapshot: nextOperatorName,
+            }
+          : {}),
+      },
     });
 
     await tx.jobLog.create({
@@ -1197,59 +1450,117 @@ export async function resumeInterruptedJob({ jobId, data, user, req }) {
 }
 
 export async function completeJob({ jobId, data, user, req }) {
-  const job = await loadAuthorizedJob(jobId, user);
-
-  const existingCompletion = await prisma.jobCompletionEvent.findUnique({ where: { jobId: job.id } });
-  if (existingCompletion) {
-    throw Errors.conflict(
-      `Job ${job.jobNumber} is already completed (event ${existingCompletion.eventId}). Duplicate completion blocked.`,
-      'DUPLICATE_COMPLETION_EVENT',
-      { eventId: existingCompletion.eventId }
-    );
-  }
-
-  if (job.status !== 'PENDING_VERIFICATION') {
-    throw Errors.unprocessable(
-      `Job must be in PENDING_VERIFICATION state before completion (current: ${job.status})`,
-      'JOB_NOT_READY_FOR_COMPLETION'
-    );
-  }
-
-  if (!job.verification || job.verification.status !== 'VERIFIED') {
-    throw Errors.unprocessable(
-      `Cannot complete job until farmer verification is VERIFIED (current: ${job.verification?.status || 'NONE'}).`,
-      'FARMER_VERIFICATION_REQUIRED'
-    );
-  }
+  await loadAuthorizedJob(jobId, user);
 
   const now = new Date();
   const completionResult = await prisma.$transaction(async (tx) => {
-    const dupCheck = await tx.jobCompletionEvent.findUnique({ where: { jobId: job.id } });
-    if (dupCheck) {
-      throw Errors.conflict('Job already completed', 'DUPLICATE_COMPLETION_EVENT', { eventId: dupCheck.eventId });
+    await tx.$queryRaw`SELECT id FROM "jobs" WHERE id = ${jobId}::uuid FOR UPDATE`;
+
+    const freshJob = await tx.job.findUnique({
+      where: { id: jobId },
+      include: {
+        resources: true,
+        meterReadings: { orderBy: { createdAt: 'asc' } },
+        areaMeasurements: { orderBy: { recordedAt: 'desc' }, take: 1 },
+        downtimes: true,
+        verification: true,
+        approvedWorkHours: { orderBy: { createdAt: 'asc' } },
+        completionEvent: true,
+      },
+    });
+    if (!freshJob) {
+      throw Errors.notFound('Assigned job not found', 'JOB_NOT_FOUND');
     }
 
-    const summary = await recalculateJobWorkHours(job.id, tx);
-    const latestArea = await tx.jobAreaMeasurement.findFirst({
-      where: { jobId: job.id },
-      orderBy: { recordedAt: 'desc' },
-    });
+    const dupCheck = freshJob.completionEvent;
+    if (dupCheck) {
+      if (data?.idempotencyKey && dupCheck.payload?.idempotencyKey === data.idempotencyKey) {
+        return {
+          job: freshJob,
+          completionEvent: dupCheck,
+          contract: dupCheck.payload,
+          deduplicated: true,
+        };
+      }
+      throw Errors.conflict(
+        `Job ${freshJob.jobNumber} is already completed (event ${dupCheck.eventId}). Duplicate completion blocked.`,
+        'DUPLICATE_COMPLETION_EVENT',
+        { eventId: dupCheck.eventId }
+      );
+    }
 
-    const actualAreaAcres = latestArea?.actualAreaAcres
-      ? roundQty(latestArea.actualAreaAcres)
-      : roundQty(job.verification.actualAreaAcres);
-    const approvedBillableHours = roundQty(
-      job.verification.approvedBillableHours ?? summary?.approvedBillableHours ?? ZERO
+    if (freshJob.status !== 'PENDING_VERIFICATION') {
+      throw Errors.unprocessable(
+        `Job must be in PENDING_VERIFICATION state before completion (current: ${freshJob.status})`,
+        'JOB_NOT_READY_FOR_COMPLETION'
+      );
+    }
+
+    if (!freshJob.verification || freshJob.verification.status !== 'VERIFIED') {
+      throw Errors.unprocessable(
+        `Cannot complete job until farmer verification is VERIFIED (current: ${freshJob.verification?.status || 'NONE'}).`,
+        'FARMER_VERIFICATION_REQUIRED'
+      );
+    }
+
+    if (freshJob.downtimes.some((d) => d.approvalStatus === 'PENDING')) {
+      throw Errors.unprocessable(
+        'Cannot complete job while downtime entries are still PENDING approval.',
+        'PENDING_DOWNTIME_APPROVAL'
+      );
+    }
+
+    if (freshJob.meterReadings.some((m) => m.endReading === null || m.endReading === undefined)) {
+      throw Errors.unprocessable(
+        'Cannot complete job until all meter readings have an endReading recorded.',
+        'INCOMPLETE_METER_READINGS'
+      );
+    }
+
+    const latestArea = freshJob.areaMeasurements[0] || null;
+    if (latestArea && latestArea.requiresReview && latestArea.reviewStatus !== 'APPROVED') {
+      throw Errors.unprocessable(
+        'Area discrepancy >= 15% requires manager review and approval before completing the job.',
+        'AREA_REVIEW_REQUIRED'
+      );
+    }
+
+    const existingSummary = freshJob.approvedWorkHours.find(
+      (aw) => aw.operatorId === freshJob.operatorId && aw.segmentId === null
     );
+    const isManagerResolved = Boolean(
+      freshJob.verification.correctedByManagerId ||
+      (existingSummary?.approvedById && existingSummary?.approvalStatus === 'APPROVED')
+    );
+
+    // Preserve manager dispute-resolved approvedWorkHours & verification.actualAreaAcres
+    let summary = existingSummary || null;
+    if (!isManagerResolved) {
+      summary = await recalculateJobWorkHours(freshJob.id, tx);
+    }
+
+    const actualAreaAcres = isManagerResolved
+      ? roundQty(freshJob.verification.actualAreaAcres)
+      : latestArea?.actualAreaAcres
+      ? roundQty(latestArea.actualAreaAcres)
+      : roundQty(freshJob.verification.actualAreaAcres);
+    const approvedBillableHours = isManagerResolved
+      ? roundQty(existingSummary?.approvedBillableHours ?? freshJob.verification.approvedBillableHours ?? ZERO)
+      : roundQty(freshJob.verification.approvedBillableHours ?? summary?.approvedBillableHours ?? ZERO);
     const approvedPayableHours = roundQty(
       summary?.approvedPayableHours ?? approvedBillableHours
     );
 
-    const equipmentIds = job.resources
+    const freshApprovedWorkHours = await tx.approvedWorkHours.findMany({
+      where: { jobId: freshJob.id },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const equipmentIds = freshJob.resources
       .filter((r) => r.equipmentId)
       .map((r) => r.equipmentId);
 
-    const equipmentMeterReadings = job.meterReadings.map((m) => ({
+    const equipmentMeterReadings = freshJob.meterReadings.map((m) => ({
       equipmentId: m.equipmentId,
       equipmentCode: m.equipmentCodeSnapshot,
       startReading: toDecimal(m.startReading).toFixed(3),
@@ -1260,23 +1571,24 @@ export async function completeJob({ jobId, data, user, req }) {
     const eventId = `JCE-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
     const contractPayload = {
       eventId,
-      jobId: job.id,
-      jobNumber: job.jobNumber,
-      bookingId: job.bookingId,
-      farmerId: job.farmerId,
-      fieldId: job.fieldId,
-      rentalServiceId: job.rentalServiceId,
+      jobId: freshJob.id,
+      jobNumber: freshJob.jobNumber,
+      bookingId: freshJob.bookingId,
+      farmerId: freshJob.farmerId,
+      fieldId: freshJob.fieldId,
+      rentalServiceId: freshJob.rentalServiceId,
       equipmentIds,
-      operatorId: job.operatorId,
+      operatorId: freshJob.operatorId,
       actualAreaAcres: actualAreaAcres.toFixed(3),
       approvedBillableHours: approvedBillableHours.toFixed(3),
       approvedPayableHours: approvedPayableHours.toFixed(3),
       perEquipmentMeterReadings: equipmentMeterReadings,
-      appliedRateSnapshot: roundMoney(job.appliedRateSnapshot).toFixed(2),
-      billingUnit: job.billingUnit,
-      verificationStatus: job.verification.status,
+      appliedRateSnapshot: roundMoney(freshJob.appliedRateSnapshot).toFixed(2),
+      billingUnit: freshJob.billingUnit,
+      verificationStatus: freshJob.verification.status,
       completedAt: now.toISOString(),
-      payableHourRecords: job.approvedWorkHours.map((aw) => ({
+      ...(data?.idempotencyKey ? { idempotencyKey: data.idempotencyKey } : {}),
+      payableHourRecords: freshApprovedWorkHours.map((aw) => ({
         operatorId: aw.operatorId,
         operatorName: aw.operatorNameSnapshot,
         segmentId: aw.segmentId,
@@ -1287,39 +1599,39 @@ export async function completeJob({ jobId, data, user, req }) {
     const event = await tx.jobCompletionEvent.create({
       data: {
         eventId,
-        jobId: job.id,
-        bookingId: job.bookingId,
-        farmerId: job.farmerId,
-        fieldId: job.fieldId,
-        rentalServiceId: job.rentalServiceId,
+        jobId: freshJob.id,
+        bookingId: freshJob.bookingId,
+        farmerId: freshJob.farmerId,
+        fieldId: freshJob.fieldId,
+        rentalServiceId: freshJob.rentalServiceId,
         equipmentIds,
-        operatorId: job.operatorId,
+        operatorId: freshJob.operatorId,
         actualAreaAcres,
         approvedBillableHours,
         approvedPayableHours,
         equipmentMeterReadings,
-        appliedRateSnapshot: roundMoney(job.appliedRateSnapshot),
-        billingUnit: job.billingUnit,
-        verificationStatus: job.verification.status,
+        appliedRateSnapshot: roundMoney(freshJob.appliedRateSnapshot),
+        billingUnit: freshJob.billingUnit,
+        verificationStatus: freshJob.verification.status,
         completedAt: now,
         payload: contractPayload,
       },
     });
 
     await tx.jobExecutionSegment.updateMany({
-      where: { jobId: job.id, status: { in: ['ACTIVE', 'PAUSED'] } },
+      where: { jobId: freshJob.id, status: { in: ['ACTIVE', 'PAUSED'] } },
       data: { status: 'COMPLETED', endedAt: now },
     });
 
     const completedJob = await tx.job.update({
-      where: { id: job.id },
+      where: { id: freshJob.id },
       data: { status: 'COMPLETED', completedAt: now },
     });
 
     await tx.jobLog.create({
       data: {
-        jobId: job.id,
-        fromStatus: job.status,
+        jobId: freshJob.id,
+        fromStatus: freshJob.status,
         toStatus: 'COMPLETED',
         actorId: user.id,
         actorName: user.name,
@@ -1337,8 +1649,12 @@ export async function completeJob({ jobId, data, user, req }) {
       afterData: contractPayload,
     });
 
-    return { job: completedJob, completionEvent: event, contract: contractPayload };
+    return { job: completedJob, completionEvent: event, contract: contractPayload, deduplicated: false };
   });
+
+  if (completionResult.deduplicated) {
+    return completionResult;
+  }
 
   const uditNotification = await notifyUditBookingImpact({
     job: completionResult.job,
@@ -1354,14 +1670,7 @@ export async function getOperatorHistory(user) {
   const jobs = await prisma.job.findMany({
     where: {
       status: { in: ['COMPLETED', 'INTERRUPTED', 'CANCELLED'] },
-      ...(isManagerReviewer(user)
-        ? {}
-        : {
-            OR: [
-              { operatorUserId: user.id },
-              ...(user.employeeCode ? [{ operatorId: user.employeeCode }] : []),
-            ],
-          }),
+      ...(isManagerReviewer(user) ? {} : buildOperatorOwnershipFilter(user)),
     },
     include: {
       resources: true,

@@ -11,9 +11,10 @@ import {
   Modal,
   Input,
   Select,
+  Textarea,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINR, todayIstIso } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINR, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
 
 const EMPTY_OP = {
   operatorId: '',
@@ -28,20 +29,34 @@ const EMPTY_OP = {
   adjustmentReason: '',
 };
 
+const getInitialPayrollForm = () => ({
+  periodLabel: '',
+  periodStart: todayIstIso(),
+  periodEnd: todayIstIso(),
+  notes: '',
+  items: [{ ...EMPTY_OP }],
+});
+
+const INITIAL_PAY_FORM = { paymentMethod: 'BANK_TRANSFER', paymentRef: '' };
+
 export default function PayrollPage() {
   const toast = useToast();
   const qc = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [payTarget, setPayTarget] = useState(null);
-  const [payForm, setPayForm] = useState({ paymentMethod: 'BANK_TRANSFER', paymentRef: '' });
+  const [payForm, setPayForm] = useState({ ...INITIAL_PAY_FORM });
 
-  const [form, setForm] = useState({
-    periodLabel: '',
-    periodStart: todayIstIso(),
-    periodEnd: todayIstIso(),
-    notes: '',
-    items: [{ ...EMPTY_OP }],
-  });
+  const [form, setForm] = useState(getInitialPayrollForm);
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setForm(getInitialPayrollForm());
+  };
+
+  const closePayModal = () => {
+    setPayTarget(null);
+    setPayForm({ ...INITIAL_PAY_FORM });
+  };
 
   const query = useQuery({
     queryKey: ['payroll'],
@@ -52,9 +67,12 @@ export default function PayrollPage() {
     mutationFn: (payload) => unwrap(api.post('/finance/payroll', payload)),
     onSuccess: () => {
       toast.success('Payroll draft generated from approved payable hours');
-      setCreateOpen(false);
+      closeCreateModal();
       qc.invalidateQueries({ queryKey: ['payroll'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -64,6 +82,8 @@ export default function PayrollPage() {
     onSuccess: () => {
       toast.success('Payroll approved');
       qc.invalidateQueries({ queryKey: ['payroll'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -72,10 +92,15 @@ export default function PayrollPage() {
     mutationFn: ({ id, payload }) => unwrap(api.post(`/finance/payroll/${id}/pay`, payload)),
     onSuccess: () => {
       toast.success('Payroll paid & recorded in OPERATOR_WAGES expenses');
-      setPayTarget(null);
+      closePayModal();
       qc.invalidateQueries({ queryKey: ['payroll'] });
       qc.invalidateQueries({ queryKey: ['expenses'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['equipment-performance'] });
+      qc.invalidateQueries({ queryKey: ['seasonal-comparison'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -122,7 +147,13 @@ export default function PayrollPage() {
               render: (r) => (
                 <div className="inline-flex gap-1.5">
                   {r.status === 'DRAFT' && (
-                    <Button variant="secondary" size="sm" icon={CheckCircle2} onClick={() => approveMut.mutate(r.id)}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={CheckCircle2}
+                      loading={approveMut.isPending && approveMut.variables === r.id}
+                      onClick={() => approveMut.mutate(r.id)}
+                    >
                       Approve
                     </Button>
                   )}
@@ -140,21 +171,32 @@ export default function PayrollPage() {
 
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         title="Create Operator Payroll Run"
         description="Enter manager-approved payable hours separately from reported engine hours."
         size="xl"
         footer={
           <>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeCreateModal} disabled={createMut.isPending}>Cancel</Button>
             <Button
               loading={createMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const startIso = safeIsoFromDateInput(form.periodStart);
+                const endIso = safeIsoFromDateInput(form.periodEnd);
+                if (!startIso || !endIso) {
+                  toast.error('Please select valid period start and end dates');
+                  return;
+                }
+                const invalidIdx = form.items.findIndex((it) => !(Number(it.approvedPayableHours) > 0));
+                if (invalidIdx !== -1) {
+                  toast.error(`Row ${invalidIdx + 1}: Approved payable hours must be greater than 0`);
+                  return;
+                }
                 createMut.mutate({
                   periodLabel: form.periodLabel,
-                  periodStart: new Date(form.periodStart).toISOString(),
-                  periodEnd: new Date(form.periodEnd).toISOString(),
-                  notes: form.notes || null,
+                  periodStart: startIso,
+                  periodEnd: endIso,
+                  notes: form.notes.trim() || null,
                   items: form.items.map((it) => ({
                     operatorId: it.operatorId,
                     operatorNameSnapshot: it.operatorNameSnapshot,
@@ -165,11 +207,11 @@ export default function PayrollPage() {
                     allowancesAmount: Number(it.allowancesAmount || 0),
                     deductionsAmount: Number(it.deductionsAmount || 0),
                     adjustmentAmount: Number(it.adjustmentAmount || 0),
-                    adjustmentReason: it.adjustmentReason || null,
+                    adjustmentReason: it.adjustmentReason.trim() || null,
                     hoursSourceType: 'APPROVED_PAYABLE',
                   })),
-                })
-              }
+                });
+              }}
             >
               Create Draft
             </Button>
@@ -215,21 +257,35 @@ export default function PayrollPage() {
                     )}
                   </div>
                 </div>
+                <Input
+                  label="Adjustment Reason (Optional)"
+                  placeholder="e.g., Bonus for extended harvest shift or advance recovery"
+                  value={it.adjustmentReason}
+                  onChange={(e) => updateItem(idx, 'adjustmentReason', e.target.value)}
+                />
               </div>
             ))}
           </div>
+
+          <Textarea
+            label="Payroll Run Notes (Optional)"
+            rows={2}
+            placeholder="Additional notes for this payroll period..."
+            value={form.notes}
+            onChange={(e) => setForm({ ...form, notes: e.target.value })}
+          />
         </div>
       </Modal>
 
       <Modal
         open={Boolean(payTarget)}
-        onClose={() => setPayTarget(null)}
+        onClose={closePayModal}
         title={`Pay Payroll ${payTarget?.payrollNumber || ''}`}
         description={`Total net payout: ${formatINR(payTarget?.totalNetAmount)}. Automatically creates an OPERATOR_WAGES operating expense.`}
         size="sm"
         footer={
           <>
-            <Button variant="outline" onClick={() => setPayTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={closePayModal} disabled={payMut.isPending}>Cancel</Button>
             <Button loading={payMut.isPending} onClick={() => payMut.mutate({ id: payTarget.id, payload: payForm })}>
               Confirm Paid
             </Button>

@@ -13,8 +13,9 @@ router.use(authenticate);
 router.get(
   '/',
   requirePermissions('finance:deposits:read'),
-  asyncHandler(async (_req, res) => {
-    const data = await svc.listDeposits();
+  validate({ query: svc.listDepositsQuerySchema }),
+  asyncHandler(async (req, res) => {
+    const data = await svc.listDeposits(req.query);
     return sendSuccess(res, data, 'Portable tool deposit ledger loaded');
   })
 );

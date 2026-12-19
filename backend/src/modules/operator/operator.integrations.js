@@ -1,7 +1,12 @@
+import crypto from 'node:crypto';
 import pg from 'pg';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/db.js';
+import { generateBusinessCode } from '../../shared/codeGen.js';
+import { roundMoney, toDecimal } from '../../shared/decimal.js';
 import { sendNotification } from '../notifications/notifications.service.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const { Pool } = pg;
 let integrationPool;
@@ -24,7 +29,8 @@ async function tableExists(tableName) {
       [tableName]
     );
     return res.rowCount > 0;
-  } catch {
+  } catch (err) {
+    console.warn(`[operator.integrations] tableExists(${tableName}) failed:`, err.message);
     return false;
   }
 }
@@ -45,7 +51,7 @@ export async function fetchRohitEquipmentMeter(equipmentId) {
 
   try {
     const res = await getPool().query(
-      `SELECT id, current_engine_hours AS "currentEngineHours" FROM "equipment" WHERE id::text = $1 LIMIT 1`,
+      `SELECT id, "currentEngineHours" FROM "equipment" WHERE id::text = $1 LIMIT 1`,
       [equipmentId]
     );
     if (res.rowCount === 0) {
@@ -62,7 +68,8 @@ export async function fetchRohitEquipmentMeter(equipmentId) {
       authoritativeReading: res.rows[0].currentEngineHours,
       note: 'Loaded from Rohit authoritative equipment record.',
     };
-  } catch {
+  } catch (err) {
+    console.warn('[operator.integrations] fetchRohitEquipmentMeter failed:', err.message);
     return {
       source: 'ROHIT_ADAPTER_FALLBACK',
       connected: false,
@@ -75,38 +82,73 @@ export async function fetchRohitEquipmentMeter(equipmentId) {
 /**
  * Submits diesel entry via Rohit's fuel management API / table without creating a duplicate FuelLog model.
  */
-export async function submitFuelToRohitAdapter({ job, data, req, tx }) {
+export async function submitFuelToRohitAdapter({ job, data, req }) {
   const hasFuelLogs = await tableExists('fuel_logs');
-  const computedTotal = data.totalCost ?? Number((Number(data.liters) * Number(data.pricePerLiter)).toFixed(2));
+  // Always compute totalCost server-side with Decimal arithmetic; never trust client totalCost
+  const computedTotal = roundMoney(toDecimal(data.liters).mul(toDecimal(data.pricePerLiter)));
   const filledAt = data.filledAt ? new Date(data.filledAt) : new Date();
 
-  if (hasFuelLogs) {
+  if (hasFuelLogs && UUID_RE.test(String(data.equipmentId || ''))) {
     try {
+      const id = crypto.randomUUID();
+      const fuelLogCode = generateBusinessCode('FL');
+      const idempotencyKey =
+        data.idempotencyKey || `op-fuel:${job.id}:${data.equipmentId}:${crypto.randomUUID()}`;
       const res = await getPool().query(
-        `INSERT INTO "fuel_logs" (equipment_id, operator_id, job_id, diesel_liters, price_per_liter, total_cost, engine_reading, receipt_url, notes, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+        `INSERT INTO "fuel_logs" (
+          id, "fuelLogCode", "idempotencyKey", "equipmentId", "operatorId", "operatorName",
+          "jobId", "litres", "unitPrice", "totalCost", "meterReadingAtFill", "receiptUrl",
+          "notes", "approvalStatus", "status", "source", "createdById", "filledAt", "createdAt", "updatedAt"
+        )
+        VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'PENDING', 'RECORDED', 'OPERATOR_PORTAL', $14, $15, NOW(), NOW())
+        ON CONFLICT ("idempotencyKey") DO NOTHING
+        RETURNING id, "fuelLogCode"`,
         [
+          id,
+          fuelLogCode,
+          idempotencyKey,
           data.equipmentId,
           job.operatorId,
+          job.operatorNameSnapshot ?? null,
           job.id,
-          data.liters,
-          data.pricePerLiter,
-          computedTotal,
+          toDecimal(data.liters).toFixed(2),
+          toDecimal(data.pricePerLiter).toFixed(2),
+          computedTotal.toFixed(2),
           data.engineReading ?? null,
           data.receiptUrl ?? null,
           data.notes ?? null,
+          req?.user?.id ?? null,
           filledAt,
         ]
       );
+      if (res.rowCount === 0) {
+        const existing = await getPool().query(
+          `SELECT id, "fuelLogCode", "totalCost", "filledAt" FROM "fuel_logs" WHERE "idempotencyKey" = $1 LIMIT 1`,
+          [idempotencyKey]
+        );
+        return {
+          adapterMode: 'LIVE_ROHIT_TABLE',
+          deduplicated: true,
+          externalRecordId: existing.rows[0]?.id || null,
+          fuelLogCode: existing.rows[0]?.fuelLogCode || null,
+          totalCost: existing.rows[0]?.totalCost ? roundMoney(existing.rows[0].totalCost).toFixed(2) : computedTotal.toFixed(2),
+          filledAt: existing.rows[0]?.filledAt ? new Date(existing.rows[0].filledAt).toISOString() : filledAt.toISOString(),
+          approvalStatus: 'PENDING',
+          message: 'Fuel log already recorded in Rohit fuel_logs table.',
+        };
+      }
       return {
         adapterMode: 'LIVE_ROHIT_TABLE',
-        externalRecordId: res.rows[0]?.id || null,
+        deduplicated: false,
+        externalRecordId: res.rows[0]?.id || id,
+        fuelLogCode: res.rows[0]?.fuelLogCode || fuelLogCode,
         totalCost: computedTotal.toFixed(2),
         filledAt: filledAt.toISOString(),
-        message: 'Fuel log recorded directly in Rohit fuel_logs table.',
+        approvalStatus: 'PENDING',
+        message: 'Fuel log recorded directly in Rohit fuel_logs table (pending approval).',
       };
-    } catch {
-      // Fall through to adapter dispatch if Rohit schema column names differ
+    } catch (err) {
+      console.warn('[operator.integrations] submitFuelToRohitAdapter insert failed:', err.message);
     }
   }
 
@@ -122,8 +164,9 @@ export async function submitFuelToRohitAdapter({ job, data, req, tx }) {
     totalCost: computedTotal.toFixed(2),
     engineReading: data.engineReading ?? null,
     receiptUrl: data.receiptUrl ?? null,
+    approvalStatus: 'PENDING',
     filledAt: filledAt.toISOString(),
-    message: 'Submitted via Rohit fuel integration adapter (Rohit fuel module not yet deployed in DB).',
+    message: 'Submitted via Rohit fuel integration adapter (equipment not linked in live fuel_logs table).',
   };
 }
 
@@ -131,29 +174,50 @@ export async function submitFuelToRohitAdapter({ job, data, req, tx }) {
  * Submits breakdown report to Rohit's breakdown service and notifies Mechanic & Fleet Manager.
  */
 export async function submitBreakdownToRohitAdapter({ job, data, req, tx }) {
-  const hasBreakdowns = await tableExists('breakdown_reports');
+  const client = tx || prisma;
   let adapterMode = 'ROHIT_BREAKDOWN_ADAPTER_SIMULATED';
   let externalRecordId = `ADAPTER-BRK-${Date.now()}`;
 
-  if (hasBreakdowns) {
-    try {
-      const res = await getPool().query(
-        `INSERT INTO "breakdown_reports" (equipment_id, job_id, operator_id, category, description, meter_reading, photo_url, status, reported_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'REPORTED', NOW()) RETURNING id`,
-        [
-          data.equipmentId,
-          job.id,
-          job.operatorId,
-          data.category,
-          data.description,
-          data.currentMeterReading ?? null,
-          data.photoUrl ?? null,
-        ]
-      );
-      adapterMode = 'LIVE_ROHIT_TABLE';
-      externalRecordId = res.rows[0]?.id || externalRecordId;
-    } catch {
-      // Keep honest simulated adapter mode if column shape differs
+  if (UUID_RE.test(String(data.equipmentId || ''))) {
+    const equipment = await client.equipment.findUnique({ where: { id: data.equipmentId } });
+    if (equipment) {
+      const idempotencyKey =
+        data.idempotencyKey || `op-brk:${job.id}:${data.equipmentId}:${crypto.randomUUID()}`;
+      const existing = await client.breakdownReport.findUnique({ where: { idempotencyKey } });
+      if (existing) {
+        adapterMode = 'LIVE_ROHIT_TABLE';
+        externalRecordId = existing.id;
+      } else {
+        const brk = await client.breakdownReport.create({
+          data: {
+            breakdownCode: generateBusinessCode('BRK'),
+            idempotencyKey,
+            equipmentId: equipment.id,
+            activeJobId: job.id,
+            reportedByOperatorId: job.operatorId,
+            reportedByName: job.operatorNameSnapshot ?? null,
+            breakdownCategory: data.category,
+            description: data.description,
+            meterReadingAtBreak: data.currentMeterReading != null ? toDecimal(data.currentMeterReading) : equipment.currentEngineHours,
+            photoUrls: data.photoUrl ? [data.photoUrl] : [],
+            reportedAt: new Date(),
+          },
+        });
+        await client.repairTask.create({
+          data: {
+            repairCode: generateBusinessCode('REP'),
+            breakdownReportId: brk.id,
+            equipmentId: equipment.id,
+            status: 'REPORTED',
+          },
+        });
+        await client.equipment.update({
+          where: { id: equipment.id },
+          data: { condition: 'BREAKDOWN' },
+        });
+        adapterMode = 'LIVE_ROHIT_TABLE';
+        externalRecordId = brk.id;
+      }
     }
   }
 

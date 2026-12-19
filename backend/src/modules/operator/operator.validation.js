@@ -1,5 +1,28 @@
 import { z } from 'zod';
 
+function isSafeUrl(val, { allowDataImage = false } = {}) {
+  if (val === null || val === undefined || val === '') return true;
+  const s = String(val).trim();
+  if (s.startsWith('/') && !s.startsWith('//')) return true;
+  if (allowDataImage && /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) return true;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+const safeUrl = (max = 500) =>
+  z.string().trim().max(max).refine((v) => isSafeUrl(v), {
+    message: 'URL must use http:, https:, or a relative / path',
+  });
+
+const safeSignatureOrUrl = (max = 100000) =>
+  z.string().max(max).refine((v) => isSafeUrl(v, { allowDataImage: true }), {
+    message: 'Invalid image data URI or URL',
+  });
+
 export const JOB_STATUSES = [
   'ASSIGNED',
   'DISPATCHED',
@@ -61,8 +84,8 @@ export const meterReadingSchema = z.object({
   segmentId: z.string().uuid().optional().nullable(),
   startReading: z.coerce.number().min(0, 'Start meter reading must be >= 0'),
   endReading: z.coerce.number().min(0, 'End meter reading must be >= 0').optional().nullable(),
-  startPhotoUrl: z.string().trim().max(500).optional().nullable(),
-  endPhotoUrl: z.string().trim().max(500).optional().nullable(),
+  startPhotoUrl: safeUrl(500).optional().nullable(),
+  endPhotoUrl: safeUrl(500).optional().nullable(),
 });
 
 export const meterCorrectionRequestSchema = z.object({
@@ -93,7 +116,7 @@ export const downtimeCreateSchema = z.object({
   endTime: z.string().optional().nullable(),
   reason: z.enum(DOWNTIME_REASONS),
   notes: z.string().trim().max(1000).optional().nullable(),
-  photoUrl: z.string().trim().max(500).optional().nullable(),
+  photoUrl: safeUrl(500).optional().nullable(),
   proposedTreatment: z.enum(DOWNTIME_TREATMENTS).default('NON_BILLABLE'),
   engineRunning: z.boolean().default(false),
 });
@@ -106,7 +129,7 @@ export const downtimeApproveSchema = z.object({
 
 export const photoCreateSchema = z.object({
   category: z.enum(PHOTO_CATEGORIES).default('FIELD_COMPLETION'),
-  fileUrl: z.string().trim().min(1).max(500),
+  fileUrl: safeUrl(500).refine((v) => v.length >= 1, { message: 'fileUrl is required' }),
   fileName: z.string().trim().min(1).max(255),
   mimeType: z.string().trim().max(100).optional().nullable(),
   sizeBytes: z.coerce.number().int().nonnegative().optional().nullable(),
@@ -116,7 +139,7 @@ export const photoCreateSchema = z.object({
 export const verificationSubmitSchema = z.object({
   status: z.enum(['VERIFIED', 'DISPUTED']),
   verificationMethod: z.enum(VERIFICATION_METHODS).optional().nullable(),
-  farmerSignatureData: z.string().max(100000).optional().nullable(),
+  farmerSignatureData: safeSignatureOrUrl(100000).optional().nullable(),
   verificationCode: z.string().trim().max(40).optional().nullable(),
   verificationNotes: z.string().trim().max(1000).optional().nullable(),
   disputeReason: z.string().trim().max(1000).optional().nullable(),
@@ -140,8 +163,9 @@ export const fuelSubmitSchema = z.object({
   totalCost: z.coerce.number().positive().optional(),
   engineReading: z.coerce.number().min(0).optional().nullable(),
   filledAt: z.string().optional().nullable(),
-  receiptUrl: z.string().trim().max(500).optional().nullable(),
+  receiptUrl: safeUrl(500).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
+  idempotencyKey: z.string().trim().min(4).max(120).optional(),
 });
 
 export const breakdownReportSchema = z.object({
@@ -151,8 +175,9 @@ export const breakdownReportSchema = z.object({
   category: z.string().trim().min(2, 'Breakdown category is required').max(100),
   description: z.string().trim().min(5, 'Description is required').max(1000),
   currentMeterReading: z.coerce.number().min(0).optional().nullable(),
-  photoUrl: z.string().trim().max(500).optional().nullable(),
+  photoUrl: safeUrl(500).optional().nullable(),
   remainingWorkNotes: z.string().trim().max(1000).optional().nullable(),
+  idempotencyKey: z.string().trim().min(4).max(120).optional(),
 });
 
 export const resumeSegmentSchema = z.object({

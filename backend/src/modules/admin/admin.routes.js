@@ -11,6 +11,7 @@ import {
   resetPasswordSchema,
   updateRolePermissionsSchema,
   updateSettingSchema,
+  listAuditLogsQuerySchema,
 } from './admin.validation.js';
 
 const router = Router();
@@ -22,6 +23,8 @@ router.post('/users', requirePermissions('admin:users:write'), validate({ body: 
 router.patch('/users/:id', requirePermissions('admin:users:write'), validate({ params: uuidParamSchema, body: updateUserSchema }), ctrl.updateUser);
 router.patch('/users/:id/status', requirePermissions('admin:users:write'), validate({ params: uuidParamSchema, body: toggleStatusSchema }), ctrl.toggleUserStatus);
 router.post('/users/:id/reset-password', requirePermissions('admin:users:write'), validate({ params: uuidParamSchema, body: resetPasswordSchema }), ctrl.resetUserPassword);
+router.post('/users/:id/revoke-sessions', requirePermissions('admin:users:write'), validate({ params: uuidParamSchema }), ctrl.revokeSessions);
+router.get('/users/:id/activity', requirePermissions('admin:users:read'), validate({ params: uuidParamSchema }), ctrl.getUserActivity);
 
 // Roles & Permissions
 router.get('/roles', requirePermissions('admin:roles:read'), ctrl.getRoles);
@@ -32,6 +35,6 @@ router.get('/settings', requirePermissions('admin:settings:read'), ctrl.getSetti
 router.put('/settings/:key', requirePermissions('admin:settings:write'), validate({ body: updateSettingSchema }), ctrl.updateSetting);
 
 // Audit Logs
-router.get('/audit-logs', requirePermissions('admin:audit:read'), ctrl.getAuditLogs);
+router.get('/audit-logs', requirePermissions('admin:audit:read'), validate({ query: listAuditLogsQuerySchema }), ctrl.getAuditLogs);
 
 export default router;

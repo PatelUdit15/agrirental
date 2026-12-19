@@ -94,15 +94,26 @@ export default function OperatorJobVerificationPage() {
     return canvasRef.current.toDataURL('image/png');
   };
 
+  const getCanvasPoint = (e) => {
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const scaleX = rect.width ? canvas.width / rect.width : 1;
+    const scaleY = rect.height ? canvas.height / rect.height : 1;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
+    };
+  };
+
   const startDraw = (e) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    const rect = canvas.getBoundingClientRect();
-    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const { x, y } = getCanvasPoint(e);
     ctx.beginPath();
-    ctx.moveTo(clientX - rect.left, clientY - rect.top);
+    ctx.moveTo(x, y);
     setIsDrawing(true);
   };
 
@@ -110,13 +121,11 @@ export default function OperatorJobVerificationPage() {
     if (!isDrawing || !canvasRef.current) return;
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
-    const rect = canvas.getBoundingClientRect();
-    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const { x, y } = getCanvasPoint(e);
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
     ctx.strokeStyle = '#172B22';
-    ctx.lineTo(clientX - rect.left, clientY - rect.top);
+    ctx.lineTo(x, y);
     ctx.stroke();
   };
 
@@ -288,11 +297,12 @@ export default function OperatorJobVerificationPage() {
               variant="danger"
               className="w-full min-h-[44px]"
               icon={AlertTriangle}
+              disabled={!disputeReason.trim()}
               loading={verifyMut.isPending}
               onClick={() =>
                 verifyMut.mutate({
                   status: 'DISPUTED',
-                  disputeReason,
+                  disputeReason: disputeReason.trim(),
                 })
               }
             >
@@ -350,7 +360,7 @@ export default function OperatorJobVerificationPage() {
         onClose={() => setShowCompleteConfirm(false)}
         onConfirm={() => completeMut.mutate()}
         title="Complete & Finalize Job?"
-        description="This marks the job COMPLETED, locks verified measurements, and sends the completion event to Billing, Fleet, and Payroll."
+        message="This marks the job COMPLETED, locks verified measurements, and sends the completion event to Billing, Fleet, and Payroll."
         confirmLabel="Complete Job"
         loading={completeMut.isPending}
       />

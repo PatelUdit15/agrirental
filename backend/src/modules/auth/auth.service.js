@@ -7,7 +7,7 @@ import { Errors } from '../../shared/AppError.js';
 import { sha256 } from '../../shared/codeGen.js';
 import { recordAuditLog } from '../../middleware/audit.js';
 
-function parseDurationToMs(duration) {
+export function parseDurationToMs(duration) {
   const m = String(duration || '7d').match(/^(\d+)([smhd])$/);
   if (!m) return 7 * 24 * 60 * 60 * 1000;
   const val = Number(m[1]);
@@ -103,15 +103,24 @@ export async function login({ email, password, req }) {
   }
 
   if (!user.isActive) {
+    await recordAuditLog({
+      req,
+      actor: { id: user.id, email: user.email, role: user.role.code },
+      action: 'AUTH_LOGIN_FAILED',
+      entityType: 'User',
+      entityId: user.id,
+      afterData: { reason: 'ACCOUNT_DEACTIVATED' },
+    });
     throw Errors.forbidden('Your account is deactivated. Contact the administrator.', 'ACCOUNT_DEACTIVATED');
   }
 
+  const now = new Date();
   const accessToken = signAccessToken(user);
   const { rawToken: refreshToken, record } = await issueRefreshToken({ userId: user.id, req });
 
   await prisma.user.update({
     where: { id: user.id },
-    data: { lastLoginAt: new Date() },
+    data: { lastLoginAt: now },
   });
 
   await recordAuditLog({
@@ -127,7 +136,7 @@ export async function login({ email, password, req }) {
     accessToken,
     refreshToken,
     expiresIn: env.JWT_ACCESS_EXPIRES_IN,
-    user: formatUserDto({ ...user, lastLoginAt: new Date() }),
+    user: formatUserDto({ ...user, lastLoginAt: now }),
   };
 }
 
@@ -189,8 +198,21 @@ export async function refreshSession({ rawRefreshToken, req }) {
     throw Errors.forbidden('User account is deactivated', 'ACCOUNT_DEACTIVATED');
   }
 
-  // Atomic rotation
+  // Atomic conditional rotation (guards concurrent refresh replay & reuse)
+  const now = new Date();
   const result = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.refreshToken.updateMany({
+      where: { id: existing.id, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    if (claimed.count === 0) {
+      await tx.refreshToken.updateMany({
+        where: { familyId: existing.familyId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      return { reused: true };
+    }
+
     const { rawToken: nextRefreshToken, record: nextRecord } = await issueRefreshToken({
       userId: existing.userId,
       familyId: existing.familyId,
@@ -200,14 +222,23 @@ export async function refreshSession({ rawRefreshToken, req }) {
 
     await tx.refreshToken.update({
       where: { id: existing.id },
-      data: {
-        revokedAt: new Date(),
-        replacedById: nextRecord.id,
-      },
+      data: { replacedById: nextRecord.id },
     });
 
-    return { nextRefreshToken };
+    return { reused: false, nextRefreshToken };
   });
+
+  if (result.reused) {
+    await recordAuditLog({
+      req,
+      actor: { id: existing.user.id, email: existing.user.email, role: existing.user.role.code },
+      action: 'AUTH_REFRESH_TOKEN_REUSE_DETECTED',
+      entityType: 'RefreshToken',
+      entityId: existing.id,
+      afterData: { familyId: existing.familyId },
+    });
+    throw Errors.unauthorized('Refresh token has been revoked. Please sign in again.', 'REFRESH_TOKEN_REUSED');
+  }
 
   const accessToken = signAccessToken(existing.user);
   return {

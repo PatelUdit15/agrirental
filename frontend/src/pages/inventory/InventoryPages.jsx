@@ -19,11 +19,22 @@ import {
   ErrorState,
 } from '../../components/shared/index.js';
 
+const INITIAL_FUEL_FORM = { equipmentId: '', jobId: '', operatorName: '', litres: '20', unitPrice: '90', meterReadingAtFill: '', receiptReference: '', notes: '' };
+const INITIAL_PART_FORM = { partCode: '', name: '', category: '', unit: 'PCS', currentStock: '0', minStock: '5', unitCost: '0', storageLocation: '' };
+const INITIAL_MOVEMENT_FORM = { sparePartId: '', movementType: 'RECEIPT', quantity: '1', referenceNo: '', reason: '' };
+const INITIAL_SUPPLIER_FORM = { supplierCode: '', name: '', contactPerson: '', phone: '', address: '' };
+const INITIAL_PO_FORM = { supplierId: '', sparePartId: '', orderedQuantity: '5', unitCost: '1850', expectedDate: '' };
+
 export function FuelLogsPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ equipmentId: '', jobId: '', operatorName: '', litres: '20', unitPrice: '90', meterReadingAtFill: '', receiptReference: '', notes: '' });
+  const [form, setForm] = useState({ ...INITIAL_FUEL_FORM });
+
+  const closeFuelModal = () => {
+    setOpen(false);
+    setForm({ ...INITIAL_FUEL_FORM });
+  };
 
   const q = useQuery({ queryKey: ['fuel-logs'], queryFn: () => unwrap(api.get('/fuel-logs')) });
   const eqQ = useQuery({ queryKey: ['equipment-heavy'], queryFn: () => unwrap(api.get('/equipment', { params: { category: 'HEAVY_MACHINE', limit: 50 } })) });
@@ -34,7 +45,7 @@ export function FuelLogsPage() {
       qc.invalidateQueries({ queryKey: ['fuel-logs'] });
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Fuel filling recorded');
-      setOpen(false);
+      closeFuelModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -68,7 +79,7 @@ export function FuelLogsPage() {
           { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
         ]}
       />
-      <Modal open={open} onClose={() => setOpen(false)} title="Record Diesel Filling">
+      <Modal open={open} onClose={closeFuelModal} title="Record Diesel Filling">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -94,7 +105,7 @@ export function FuelLogsPage() {
           <Input label="Engine Meter at Fill (hrs)" type="number" step="0.01" value={form.meterReadingAtFill} onChange={(e) => setForm({ ...form, meterReadingAtFill: e.target.value })} />
           <Textarea label="Notes" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeFuelModal} disabled={mut.isPending}>Cancel</Button>
             <Button type="submit" loading={mut.isPending}>Save Fuel Log</Button>
           </div>
         </form>
@@ -107,7 +118,12 @@ export function SparePartsPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ partCode: '', name: '', category: '', unit: 'PCS', currentStock: '0', minStock: '5', unitCost: '0', storageLocation: '' });
+  const [form, setForm] = useState({ ...INITIAL_PART_FORM });
+
+  const closePartModal = () => {
+    setOpen(false);
+    setForm({ ...INITIAL_PART_FORM });
+  };
 
   const q = useQuery({ queryKey: ['spare-parts'], queryFn: () => unwrap(api.get('/spare-parts')) });
   const mut = useMutation({
@@ -116,7 +132,7 @@ export function SparePartsPage() {
       qc.invalidateQueries({ queryKey: ['spare-parts'] });
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Spare part added');
-      setOpen(false);
+      closePartModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -144,7 +160,7 @@ export function SparePartsPage() {
           { key: 'stockStatus', label: 'Status', render: (r) => <StatusBadge status={r.stockStatus === 'OUT_OF_STOCK' ? 'OVERDUE' : r.stockStatus === 'LOW_STOCK' ? 'PENDING' : 'ACTIVE'} label={humanizeEnum(r.stockStatus)} /> },
         ]}
       />
-      <Modal open={open} onClose={() => setOpen(false)} title="Add Spare Part">
+      <Modal open={open} onClose={closePartModal} title="Add Spare Part">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -168,7 +184,7 @@ export function SparePartsPage() {
             <Input label="Storage Location" value={form.storageLocation} onChange={(e) => setForm({ ...form, storageLocation: e.target.value })} />
           </div>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closePartModal} disabled={mut.isPending}>Cancel</Button>
             <Button type="submit" loading={mut.isPending}>Save Part</Button>
           </div>
         </form>
@@ -182,7 +198,12 @@ export function StockMovementsPage() {
   const toast = useToast();
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ sparePartId: '', movementType: 'RECEIPT', quantity: '1', referenceNo: '', reason: '' });
+  const [form, setForm] = useState({ ...INITIAL_MOVEMENT_FORM });
+
+  const closeMovementModal = () => {
+    setOpen(false);
+    setForm({ ...INITIAL_MOVEMENT_FORM });
+  };
 
   const q = useQuery({ queryKey: ['stock-movements', page], queryFn: () => unwrap(api.get('/stock-movements', { params: { page, limit: 15 } })) });
   const partsQ = useQuery({ queryKey: ['spare-parts'], queryFn: () => unwrap(api.get('/spare-parts')) });
@@ -194,7 +215,7 @@ export function StockMovementsPage() {
       qc.invalidateQueries({ queryKey: ['spare-parts'] });
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Stock movement recorded');
-      setOpen(false);
+      closeMovementModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -226,7 +247,7 @@ export function StockMovementsPage() {
       />
       {meta && <Pagination page={meta.page} totalPages={meta.totalPages} total={meta.total} limit={meta.limit} onPageChange={setPage} />}
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Record Stock Movement" size="sm">
+      <Modal open={open} onClose={closeMovementModal} title="Record Stock Movement" size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -251,7 +272,7 @@ export function StockMovementsPage() {
           <Input label="Reference No." value={form.referenceNo} onChange={(e) => setForm({ ...form, referenceNo: e.target.value })} />
           <Input label="Reason" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeMovementModal} disabled={mut.isPending}>Cancel</Button>
             <Button type="submit" loading={mut.isPending}>Submit</Button>
           </div>
         </form>
@@ -264,7 +285,12 @@ export function SuppliersPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ supplierCode: '', name: '', contactPerson: '', phone: '', address: '' });
+  const [form, setForm] = useState({ ...INITIAL_SUPPLIER_FORM });
+
+  const closeSupplierModal = () => {
+    setOpen(false);
+    setForm({ ...INITIAL_SUPPLIER_FORM });
+  };
 
   const q = useQuery({ queryKey: ['suppliers'], queryFn: () => unwrap(api.get('/suppliers')) });
   const mut = useMutation({
@@ -272,7 +298,7 @@ export function SuppliersPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['suppliers'] });
       toast.success('Supplier created');
-      setOpen(false);
+      closeSupplierModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -298,7 +324,7 @@ export function SuppliersPage() {
           { key: 'parts', label: 'Linked Parts', render: (r) => r._count?.spareParts ?? 0 },
         ]}
       />
-      <Modal open={open} onClose={() => setOpen(false)} title="Add Supplier" size="sm">
+      <Modal open={open} onClose={closeSupplierModal} title="Add Supplier" size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -312,7 +338,7 @@ export function SuppliersPage() {
           <Input label="Phone" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
           <Input label="Address" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeSupplierModal} disabled={mut.isPending}>Cancel</Button>
             <Button type="submit" loading={mut.isPending}>Save Supplier</Button>
           </div>
         </form>
@@ -325,7 +351,12 @@ export function PurchaseOrdersPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ supplierId: '', sparePartId: '', orderedQuantity: '5', unitCost: '1850', expectedDate: '' });
+  const [form, setForm] = useState({ ...INITIAL_PO_FORM });
+
+  const closePoModal = () => {
+    setOpen(false);
+    setForm({ ...INITIAL_PO_FORM });
+  };
 
   const q = useQuery({ queryKey: ['purchase-orders'], queryFn: () => unwrap(api.get('/purchase-orders')) });
   const supQ = useQuery({ queryKey: ['suppliers'], queryFn: () => unwrap(api.get('/suppliers')) });
@@ -336,7 +367,7 @@ export function PurchaseOrdersPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['purchase-orders'] });
       toast.success('Purchase order created');
-      setOpen(false);
+      closePoModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -391,14 +422,14 @@ export function PurchaseOrdersPage() {
             align: 'right',
             render: (r) =>
               ['ORDERED', 'PARTIALLY_RECEIVED'].includes(r.status) ? (
-                <Button variant="secondary" size="sm" icon={PackageCheck} onClick={() => receiveMut.mutate(r)} loading={receiveMut.isPending}>
+                <Button variant="secondary" size="sm" icon={PackageCheck} onClick={() => receiveMut.mutate(r)} loading={receiveMut.isPending && receiveMut.variables?.id === r.id}>
                   Receive All
                 </Button>
               ) : null,
           },
         ]}
       />
-      <Modal open={open} onClose={() => setOpen(false)} title="Create Purchase Order" size="sm">
+      <Modal open={open} onClose={closePoModal} title="Create Purchase Order" size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -419,7 +450,7 @@ export function PurchaseOrdersPage() {
           </div>
           <Input label="Expected Delivery Date" type="date" value={form.expectedDate} onChange={(e) => setForm({ ...form, expectedDate: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closePoModal} disabled={createMut.isPending}>Cancel</Button>
             <Button type="submit" loading={createMut.isPending}>Create PO</Button>
           </div>
         </form>

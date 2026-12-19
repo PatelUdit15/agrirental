@@ -1,11 +1,18 @@
 import { prisma } from '../../config/db.js';
 import { ZERO, roundMoney, moneyNum } from '../../shared/decimal.js';
-import { resolveReportingPeriod, formatIstIsoDate } from '../../shared/dates.js';
+import {
+  resolveReportingPeriod,
+  formatIstIsoDate,
+  getIstDateParts,
+  istMidnightToUtc,
+  getIstStartOfTodayUtc,
+} from '../../shared/dates.js';
 import { getSettingValue } from '../admin/admin.service.js';
 import {
   getUpstreamDashboardMetrics,
   listUpstreamEquipmentCatalog,
   getUpstreamEquipmentHoursSummary,
+  getUpstreamDowntimeByEquipment,
 } from '../integrations/upstreamAdapter.js';
 
 export async function getOwnerDashboard(query = {}) {
@@ -19,6 +26,7 @@ export async function getOwnerDashboard(query = {}) {
     getSettingValue('utilization_policy', { standardDailyAvailableHours: 8, excludeMaintenanceHours: true }),
   ]);
 
+  const now = new Date();
   const periodInfo = resolveReportingPeriod(
     {
       period: query.period || 'season',
@@ -26,16 +34,36 @@ export async function getOwnerDashboard(query = {}) {
       endDate: query.endDate,
       seasonConfig,
     },
-    new Date()
+    now
   );
 
   const { startUtc, endUtc } = periodInfo;
-  const now = new Date();
-  const next30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const istTodayStartUtc = getIstStartOfTodayUtc(now);
+  const next30Days = new Date(istTodayStartUtc.getTime() + 30 * 24 * 60 * 60 * 1000);
 
-  // Build consistent dynamic filters
+  // Align 6-month trend window to the IST start of the month 5 months prior
+  const istNowParts = getIstDateParts(now);
+  const trendStartMonthIndex = istNowParts.year * 12 + (istNowParts.month - 1) - 5;
+  const trendStartYear = Math.floor(trendStartMonthIndex / 12);
+  const trendStartMonth = (trendStartMonthIndex % 12) + 1;
+  const sixMonthStartUtc = istMidnightToUtc(trendStartYear, trendStartMonth, 1);
+
+  const hasItemFilter = Boolean(query.equipmentCode || query.serviceCode || query.operatorId);
+  const matchesItemFilter = (it) => {
+    if (!it.isActiveBilling) return false;
+    if (query.equipmentCode && it.primaryEquipmentCode !== query.equipmentCode && it.attachmentEquipmentCode !== query.equipmentCode) {
+      return false;
+    }
+    if (query.serviceCode && it.serviceCode !== query.serviceCode) return false;
+    if (query.operatorId && it.operatorId !== query.operatorId) return false;
+    return true;
+  };
+
+  // Build consistent dynamic filters.
+  // Invariant: exclude DRAFT and CANCELLED invoices; keep signed ADJUSTMENT invoices in revenue sums
+  // because applied adjustments preserve original.totalAmount intact (no double counting).
   const invWhere = {
-    status: { not: 'CANCELLED' },
+    status: { notIn: ['CANCELLED', 'DRAFT'] },
     issuedAt: { gte: startUtc, lt: endUtc },
     ...(query.village ? { villageNameSnapshot: { contains: query.village, mode: 'insensitive' } } : {}),
     ...(query.farmerId ? { farmerId: query.farmerId } : {}),
@@ -48,7 +76,7 @@ export async function getOwnerDashboard(query = {}) {
     ...(query.paymentMethod ? { method: query.paymentMethod } : {}),
   };
   const expWhere = {
-    status: { not: 'VOIDED' },
+    status: { notIn: ['VOIDED', 'REJECTED'] },
     expenseDate: { gte: startUtc, lt: endUtc },
     ...(query.equipmentCode ? { equipmentCodeSnapshot: query.equipmentCode } : {}),
   };
@@ -70,7 +98,8 @@ export async function getOwnerDashboard(query = {}) {
     upstream,
     equipmentCatalog,
     eqHours,
-    // Seasonal multi-period trend (last 6 months of invoices & operating expenses)
+    eqDowntime,
+    // Seasonal multi-period trend (last 6 calendar months aligned to IST month start)
     seasonalInvoices,
     seasonalExpenses,
   ] = await Promise.all([
@@ -98,13 +127,13 @@ export async function getOwnerDashboard(query = {}) {
       _count: { _all: true },
     }),
     prisma.eMIInstallment.findMany({
-      where: { status: { in: ['PENDING', 'PARTIAL'] }, dueDate: { gte: now, lte: next30Days } },
+      where: { status: { in: ['PENDING', 'PARTIAL', 'OVERDUE'] }, dueDate: { gte: istTodayStartUtc, lte: next30Days } },
       include: { loan: { select: { loanNumber: true, equipmentNameSnapshot: true, lenderName: true } } },
       orderBy: { dueDate: 'asc' },
       take: 10,
     }),
     prisma.eMIInstallment.count({
-      where: { status: { in: ['PENDING', 'PARTIAL'] }, dueDate: { lt: now } },
+      where: { status: { in: ['PENDING', 'PARTIAL', 'OVERDUE'] }, dueDate: { lt: istTodayStartUtc } },
     }),
     prisma.subsidyClaim.findMany(),
     prisma.loan.aggregate({
@@ -118,7 +147,7 @@ export async function getOwnerDashboard(query = {}) {
       _sum: { amount: true },
     }),
     prisma.invoice.findMany({
-      where: { status: { not: 'CANCELLED' }, billingType: { not: 'ADJUSTMENT' } },
+      where: { status: { notIn: ['CANCELLED', 'DRAFT'] }, billingType: { not: 'ADJUSTMENT' } },
       orderBy: { issuedAt: 'desc' },
       take: 6,
       select: {
@@ -135,54 +164,64 @@ export async function getOwnerDashboard(query = {}) {
     getUpstreamDashboardMetrics({ startUtc, endUtc }),
     listUpstreamEquipmentCatalog(),
     getUpstreamEquipmentHoursSummary({ startUtc, endUtc }),
+    getUpstreamDowntimeByEquipment({ startUtc, endUtc }),
     prisma.invoice.findMany({
       where: {
-        status: { not: 'CANCELLED' },
-        issuedAt: { gte: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) },
+        status: { notIn: ['CANCELLED', 'DRAFT'] },
+        issuedAt: { gte: sixMonthStartUtc },
       },
       select: { issuedAt: true, totalAmount: true },
     }),
     prisma.expense.findMany({
       where: {
-        status: { not: 'VOIDED' },
+        status: { notIn: ['VOIDED', 'REJECTED'] },
         expenseClass: 'OPERATING',
-        expenseDate: { gte: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) },
+        expenseDate: { gte: sixMonthStartUtc },
       },
       select: { expenseDate: true, amount: true },
     }),
   ]);
 
-  // Apply item-level filters (equipmentCode, serviceCode, operatorId) consistently
+  // Apply active-item filtering consistently when equipmentCode / serviceCode / operatorId is supplied
   const invoicesInPeriod = invoicesInPeriodRaw.filter((inv) => {
-    if (!query.equipmentCode && !query.serviceCode && !query.operatorId) return true;
-    return inv.items.some((it) => {
-      if (query.equipmentCode && it.primaryEquipmentCode !== query.equipmentCode && it.attachmentEquipmentCode !== query.equipmentCode) {
-        return false;
-      }
-      if (query.serviceCode && it.serviceCode !== query.serviceCode) return false;
-      if (query.operatorId && it.operatorId !== query.operatorId) return false;
-      return true;
-    });
+    if (!hasItemFilter) return true;
+    return inv.items.some(matchesItemFilter);
   });
 
+  // Helper returning invoice revenue attributable to active filter (matching item lineTotal sum when filtered)
+  const getAttributedInvoiceRevenue = (inv) => {
+    if (!hasItemFilter) return roundMoney(inv.totalAmount);
+    return inv.items
+      .filter(matchesItemFilter)
+      .reduce((sum, it) => {
+        if (it.sourceType === 'DISCOUNT') return sum.minus(roundMoney(it.lineTotal));
+        return sum.plus(roundMoney(it.lineTotal));
+      }, ZERO);
+  };
+
   // Strict Decimal KPIs
-  const earnedRevenue = invoicesInPeriod.reduce((acc, inv) => acc.plus(roundMoney(inv.totalAmount)), ZERO);
+  const earnedRevenue = invoicesInPeriod.reduce((acc, inv) => acc.plus(getAttributedInvoiceRevenue(inv)), ZERO);
   const cashCollections = paymentsInPeriod.filter((p) => p.method === 'CASH').reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
   const upiCollections = paymentsInPeriod.filter((p) => p.method === 'UPI').reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
   const bankCollections = paymentsInPeriod.filter((p) => p.method === 'BANK_TRANSFER').reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
-  const totalCollections = cashCollections.plus(upiCollections).plus(bankCollections);
+  const creditHarvestCollections = paymentsInPeriod
+    .filter((p) => p.method === 'CREDIT_HARVEST')
+    .reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
+  const totalCollections = cashCollections.plus(upiCollections).plus(bankCollections).plus(creditHarvestCollections);
 
   const operatingExpenses = expensesInPeriod.filter((e) => e.expenseClass === 'OPERATING').reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
   const capitalExpenses = expensesInPeriod.filter((e) => e.expenseClass === 'CAPITAL').reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
   const fuelExpenses = expensesInPeriod.filter((e) => e.category === 'DIESEL' && e.expenseClass === 'OPERATING').reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
   const maintenanceExpenses = expensesInPeriod
-    .filter((e) => ['MAINTENANCE', 'REPAIRS', 'SPARE_PARTS'].includes(e.category) && e.expenseClass === 'OPERATING')
+    .filter((e) => ['MAINTENANCE', 'REPAIRS', 'SPARE_PARTS', 'LUBRICANTS'].includes(e.category) && e.expenseClass === 'OPERATING')
     .reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
   const operatingSurplus = earnedRevenue.minus(operatingExpenses);
 
   const outstandingForPeriod = invoicesInPeriod.filter((i) => i.billingType !== 'ADJUSTMENT').reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
   const totalOutstandingSnapshot = allOpenInvoices.reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
-  const totalOverdueSnapshot = allOpenInvoices.filter((i) => i.dueDate && i.dueDate < now).reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
+  const totalOverdueSnapshot = allOpenInvoices
+    .filter((i) => i.dueDate && i.dueDate < istTodayStartUtc)
+    .reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
 
   // Deposit liabilities snapshot (never revenue!)
   const refundableDepositsHeld = allDeposits
@@ -203,6 +242,8 @@ export async function getOwnerDashboard(query = {}) {
 
   for (const inv of invoicesInPeriod) {
     for (const item of inv.items) {
+      if (!item.isActiveBilling) continue;
+      if (hasItemFilter && !matchesItemFilter(item)) continue;
       if (item.sourceType === 'DISCOUNT' || item.sourceType === 'ADJUSTMENT') continue;
       const lineRev = roundMoney(item.lineTotal);
       const sKey = item.serviceName || item.serviceCode || 'Other';
@@ -257,7 +298,7 @@ export async function getOwnerDashboard(query = {}) {
   const fuelTrendMap = new Map();
   for (const inv of invoicesInPeriod) {
     const d = formatIstIsoDate(inv.issuedAt);
-    revTrendMap.set(d, (revTrendMap.get(d) || ZERO).plus(roundMoney(inv.totalAmount)));
+    revTrendMap.set(d, (revTrendMap.get(d) || ZERO).plus(getAttributedInvoiceRevenue(inv)));
   }
   for (const pay of paymentsInPeriod) {
     const d = formatIstIsoDate(pay.collectedAt);
@@ -289,7 +330,7 @@ export async function getOwnerDashboard(query = {}) {
   }
   const expenseBreakdown = Array.from(expByCat.entries()).map(([category, amount]) => ({ category, amount: moneyNum(amount) }));
 
-  // 6. Seasonal business performance (last 6 months YYYY-MM)
+  // 6. Seasonal business performance (last 6 calendar months aligned to IST month start)
   const monthMap = new Map();
   for (const i of seasonalInvoices) {
     const m = formatIstIsoDate(i.issuedAt).slice(0, 7);
@@ -305,30 +346,39 @@ export async function getOwnerDashboard(query = {}) {
     .sort((a, b) => a.month.localeCompare(b.month))
     .map((m) => ({ month: m.month, revenue: moneyNum(m.revenue), operatingExpenses: moneyNum(m.expenses) }));
 
-  // 7. Equipment utilization (real data from Ritesh hours + Udit/Rohit equipment catalog)
+  // 7. Equipment utilization (active non-retired fleet; respects utilizationPolicy.excludeMaintenanceHours)
   const periodDays = Math.max(1, Math.round((endUtc.getTime() - startUtc.getTime()) / (24 * 60 * 60 * 1000)));
   const dailyAvailHrs = Number(utilizationPolicy?.standardDailyAvailableHours ?? 8);
-  const availPerMachine = periodDays * dailyAvailHrs;
+  const excludeDowntime = utilizationPolicy?.excludeMaintenanceHours !== false;
+  const baseAvailPerMachine = periodDays * dailyAvailHrs;
   const hrsByEq = new Map(eqHours.map((h) => [h.equipmentCode, h]));
+  const dtByEq = new Map(eqDowntime.map((d) => [d.equipmentCode, d]));
+
   const equipmentUtilization = equipmentCatalog
-    .filter((e) => e.isActive)
-    .slice(0, 12)
+    .filter((e) => e.isActive && e.condition !== 'RETIRED')
     .map((eq) => {
       const h = hrsByEq.get(eq.equipmentCode);
+      const dt = dtByEq.get(eq.equipmentCode);
+      const downtimeHrs = excludeDowntime ? Number(dt?.breakdownHours || 0) : 0;
+      const availPerMachine = Math.max(0, baseAvailPerMachine - downtimeHrs);
       const utilized = Number(h?.billableHours || 0);
       const pct = availPerMachine > 0 ? Math.min(100, Number(((utilized / availPerMachine) * 100).toFixed(1))) : 0;
       return {
         equipmentCode: eq.equipmentCode,
         name: eq.name,
+        category: eq.category,
         utilizedHours: utilized,
         availableHours: availPerMachine,
         utilizationPercent: pct,
       };
     });
 
+  // Average utilization across heavy machines (avoid diluting with un-metered attachments/portable tools)
+  const heavyEqUtil = equipmentUtilization.filter((e) => e.category === 'HEAVY_MACHINE');
+  const utilPool = heavyEqUtil.length > 0 ? heavyEqUtil : equipmentUtilization;
   const avgUtil =
-    equipmentUtilization.length > 0
-      ? Number((equipmentUtilization.reduce((a, e) => a + e.utilizationPercent, 0) / equipmentUtilization.length).toFixed(1))
+    utilPool.length > 0
+      ? Number((utilPool.reduce((a, e) => a + e.utilizationPercent, 0) / utilPool.length).toFixed(1))
       : null;
 
   const subsidyStatus = {
@@ -356,7 +406,11 @@ export async function getOwnerDashboard(query = {}) {
 
   const billedHoursInPeriod = invoicesInPeriod.reduce(
     (acc, inv) =>
-      acc.plus(inv.items.filter((it) => it.billingUnit === 'HOUR' && it.sourceType === 'JOB').reduce((s, it) => s.plus(it.quantity), ZERO)),
+      acc.plus(
+        inv.items
+          .filter((it) => it.isActiveBilling && (!hasItemFilter || matchesItemFilter(it)) && it.billingUnit === 'HOUR' && it.sourceType === 'JOB')
+          .reduce((s, it) => s.plus(it.quantity), ZERO)
+      ),
     ZERO
   );
 
@@ -385,6 +439,7 @@ export async function getOwnerDashboard(query = {}) {
       cashCollections: moneyNum(cashCollections),
       upiCollections: moneyNum(upiCollections),
       bankCollections: moneyNum(bankCollections),
+      creditHarvestCollections: moneyNum(creditHarvestCollections),
       totalCollections: moneyNum(totalCollections),
       outstandingForPeriod: moneyNum(outstandingForPeriod),
       operatingExpenses: moneyNum(operatingExpenses),
@@ -421,19 +476,30 @@ export async function getOwnerDashboard(query = {}) {
       })),
       // Operational KPIs from Udit / Ritesh / Rohit live tables
       totalFarmers: upstream.metrics.totalFarmers,
+      totalVillages: upstream.metrics.totalVillages,
+      totalFarmerGroups: upstream.metrics.totalFarmerGroups,
+      totalInquiries: upstream.metrics.totalInquiries,
+      pendingInquiries: upstream.metrics.pendingInquiries,
       activeBookings: upstream.metrics.activeBookings,
+      confirmedBookings: upstream.metrics.confirmedBookings,
       completedBookings: upstream.metrics.completedBookings,
+      cancelledBookings: upstream.metrics.cancelledBookings,
       waitlistedBookings: upstream.metrics.waitlistedBookings,
       totalEquipment: upstream.metrics.totalEquipment,
       availableEquipment: upstream.metrics.availableEquipment,
+      reservedEquipment: upstream.metrics.reservedEquipment,
       equipmentInUse: upstream.metrics.equipmentInUse,
       idleEquipment: upstream.metrics.idleEquipment,
       equipmentUnderMaintenance: upstream.metrics.equipmentUnderMaintenance,
       brokenEquipment: upstream.metrics.brokenEquipment,
+      overdueMaintenance: upstream.metrics.overdueMaintenance,
+      activeToolRentals: upstream.metrics.activeToolRentals,
       overdueToolRentals: upstream.metrics.overdueToolRentals,
       availableOperators: upstream.metrics.availableOperators,
+      unavailableOperators: upstream.metrics.unavailableOperators,
       totalOperators: upstream.metrics.totalOperators,
       activeFieldJobs: upstream.metrics.activeFieldJobs,
+      interruptedJobs: upstream.metrics.interruptedJobs,
       criticalSparePartsAlerts: upstream.metrics.criticalSparePartsAlerts,
       subsidyStatus,
     },

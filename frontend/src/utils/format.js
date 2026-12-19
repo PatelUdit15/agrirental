@@ -48,10 +48,17 @@ export function formatDateTimeIST(dateStr) {
   }).format(d);
 }
 
-export function todayIstIso() {
+export function todayIstIso(offsetDays = 0) {
   const now = new Date();
-  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000 + offsetDays * 24 * 60 * 60 * 1000);
   return ist.toISOString().slice(0, 10);
+}
+
+export function safeIsoFromDateInput(val) {
+  if (!val || typeof val !== 'string' || !val.trim()) return null;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
 }
 
 export function extractErrorMessage(err, fallback = 'Something went wrong. Please try again.') {
@@ -75,8 +82,14 @@ export function extractErrorMessage(err, fallback = 'Something went wrong. Pleas
 export function humanizeEnum(str) {
   if (!str) return '—';
   return String(str)
-    .toLowerCase()
-    .split('_')
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
     .join(' ');
+}
+
+export function humanizeKey(str) {
+  return humanizeEnum(str);
 }

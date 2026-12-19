@@ -19,13 +19,42 @@ export function istMidnightToUtc(year, month, day) {
 }
 
 export function parseIstDateStringToUtcStart(dateStr) {
-  const [y, m, d] = String(dateStr).split('-').map(Number);
-  return istMidnightToUtc(y, m, d);
+  const s = String(dateStr || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-').map(Number);
+    return istMidnightToUtc(y, m, d);
+  }
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) {
+    return new Date(NaN);
+  }
+  const parts = getIstDateParts(parsed);
+  return istMidnightToUtc(parts.year, parts.month, parts.day);
 }
 
 export function parseIstDateStringToUtcEndExclusive(dateStr) {
   const start = parseIstDateStringToUtcStart(dateStr);
   return new Date(start.getTime() + 24 * 60 * 60 * 1000);
+}
+
+export function istDayBoundsUtc(dateStr) {
+  const startUtc = parseIstDateStringToUtcStart(dateStr);
+  const endUtcExclusive = new Date(startUtc.getTime() + 24 * 60 * 60 * 1000);
+  return { startUtc, endUtcExclusive };
+}
+
+export function getIstStartOfTodayUtc(now = new Date()) {
+  const parts = getIstDateParts(now);
+  return istMidnightToUtc(parts.year, parts.month, parts.day);
+}
+
+function parseMonthDay(monthDay, fallback) {
+  const raw = String(monthDay || fallback);
+  const parts = raw.split('-').map(Number);
+  if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    return fallback.split('-').map(Number);
+  }
+  return parts;
 }
 
 /**
@@ -46,6 +75,62 @@ export function resolveReportingPeriod({ period = 'season', startDate, endDate, 
       endUtc,
       startDateIst: formatIstIsoDate(startUtc),
       endDateIst: formatIstIsoDate(startUtc),
+    };
+  }
+
+  if (p === 'yesterday') {
+    const todayStart = istMidnightToUtc(parts.year, parts.month, parts.day);
+    const startUtc = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
+    return {
+      period: 'yesterday',
+      label: 'Yesterday',
+      startUtc,
+      endUtc: todayStart,
+      startDateIst: formatIstIsoDate(startUtc),
+      endDateIst: formatIstIsoDate(startUtc),
+    };
+  }
+
+  if (p === 'year') {
+    // Indian Financial Year: Apr 1 - Mar 31 in IST
+    const fyStartYear = parts.month >= 4 ? parts.year : parts.year - 1;
+    const startUtc = istMidnightToUtc(fyStartYear, 4, 1);
+    const endUtc = istMidnightToUtc(fyStartYear + 1, 4, 1);
+    return {
+      period: 'year',
+      label: `FY ${fyStartYear}-${String(fyStartYear + 1).slice(-2)}`,
+      startUtc,
+      endUtc,
+      startDateIst: formatIstIsoDate(startUtc),
+      endDateIst: formatIstIsoDate(new Date(endUtc.getTime() - 1000)),
+    };
+  }
+
+  if (p === 'soybean' || p === 'kharif') {
+    const y = parts.month >= 6 ? parts.year : parts.year - 1;
+    const startUtc = istMidnightToUtc(y, 6, 1);
+    const endUtc = istMidnightToUtc(y, 11, 1);
+    return {
+      period: 'soybean',
+      label: `Soybean / Kharif ${y}`,
+      startUtc,
+      endUtc,
+      startDateIst: formatIstIsoDate(startUtc),
+      endDateIst: formatIstIsoDate(new Date(endUtc.getTime() - 1000)),
+    };
+  }
+
+  if (p === 'wheat' || p === 'rabi') {
+    const startYear = parts.month >= 11 ? parts.year : parts.year - 1;
+    const startUtc = istMidnightToUtc(startYear, 11, 1);
+    const endUtc = istMidnightToUtc(startYear + 1, 5, 1);
+    return {
+      period: 'wheat',
+      label: `Wheat / Rabi ${startYear}-${String(startYear + 1).slice(-2)}`,
+      startUtc,
+      endUtc,
+      startDateIst: formatIstIsoDate(startUtc),
+      endDateIst: formatIstIsoDate(new Date(endUtc.getTime() - 1000)),
     };
   }
 
@@ -85,52 +170,68 @@ export function resolveReportingPeriod({ period = 'season', startDate, endDate, 
       throw Errors.badRequest('Custom period requires both startDate and endDate', 'MISSING_DATE_RANGE');
     }
     if (!isValidDateString(startDate) || !isValidDateString(endDate)) {
-      throw Errors.badRequest('Invalid custom date format; expected YYYY-MM-DD', 'INVALID_DATE_RANGE');
+      throw Errors.badRequest('Invalid custom date format; expected YYYY-MM-DD or ISO-8601 timestamp', 'INVALID_DATE_RANGE');
     }
-    const startUtc = parseIstDateStringToUtcStart(startDate);
-    const endUtc = parseIstDateStringToUtcEndExclusive(endDate);
+    const startBounds = istDayBoundsUtc(startDate);
+    const endBounds = istDayBoundsUtc(endDate);
+    const startUtc = startBounds.startUtc;
+    const endUtc = endBounds.endUtcExclusive;
     if (Number.isNaN(startUtc.getTime()) || Number.isNaN(endUtc.getTime()) || endUtc <= startUtc) {
       throw Errors.badRequest('endDate must be on or after startDate', 'INVALID_DATE_RANGE');
     }
+    const startDateIst = formatIstIsoDate(startUtc);
+    const endDateIst = formatIstIsoDate(new Date(endUtc.getTime() - 1000));
     return {
       period: 'custom',
-      label: `${startDate} to ${endDate}`,
+      label: `${startDateIst} to ${endDateIst}`,
       startUtc,
       endUtc,
-      startDateIst: startDate,
-      endDateIst: endDate,
+      startDateIst,
+      endDateIst,
     };
   }
 
   // Default: current agricultural season in IST (Kharif Jun-Oct, Rabi Nov-Apr, Zaid May)
-  const kharifStart = seasonConfig?.kharifStartMonthDay || '06-01';
-  const [km, kd] = kharifStart.split('-').map(Number);
-  const rabiStart = seasonConfig?.rabiStartMonthDay || '11-01';
-  const [rm, rd] = rabiStart.split('-').map(Number);
+  const [km, kd] = parseMonthDay(seasonConfig?.kharifStartMonthDay, '06-01');
+  const [rm, rd] = parseMonthDay(seasonConfig?.rabiStartMonthDay, '11-01');
+  const [rem, red] = parseMonthDay(seasonConfig?.rabiEndMonthDay, '04-30');
+
+  const rabiEndExclusive = new Date(istMidnightToUtc(parts.year, rem, red).getTime() + 24 * 60 * 60 * 1000);
+  const rabiEndExParts = getIstDateParts(rabiEndExclusive);
+  const rabiEndExMd = rabiEndExParts.month * 100 + rabiEndExParts.day;
 
   const curMd = parts.month * 100 + parts.day;
   const kMd = km * 100 + kd;
   const rMd = rm * 100 + rd;
+  const configuredLabel = typeof seasonConfig?.activeSeasonName === 'string' ? seasonConfig.activeSeasonName.trim() : '';
 
   let startUtc;
   let endUtc;
   let label;
 
   if (curMd >= kMd && curMd < rMd) {
-    // Kharif season: Jun 1 - Oct 31
+    // Kharif season: Jun 1 - Oct 31 (never override with a stale Rabi/Wheat label)
     startUtc = istMidnightToUtc(parts.year, km, kd);
     endUtc = istMidnightToUtc(parts.year, rm, rd);
-    label = seasonConfig?.activeSeasonName || `Kharif ${parts.year}`;
+    const labelLooksRabi = /rabi|wheat/i.test(configuredLabel);
+    label = configuredLabel && !labelLooksRabi ? configuredLabel : `Kharif ${parts.year}`;
   } else if (curMd >= rMd) {
-    // Rabi season started this calendar year: Nov 1 - Apr 30 next year
+    // Rabi season started this calendar year: Nov 1 - (rabiEndMonthDay inclusive, e.g. May 1 exclusive)
     startUtc = istMidnightToUtc(parts.year, rm, rd);
-    endUtc = istMidnightToUtc(parts.year + 1, 5, 1);
-    label = seasonConfig?.activeSeasonName || `Rabi ${parts.year}-${String(parts.year + 1).slice(-2)}`;
-  } else {
-    // Jan - May: Rabi season started previous Nov 1 (or May Zaid included up to May 31)
+    endUtc = new Date(istMidnightToUtc(parts.year + 1, rem, red).getTime() + 24 * 60 * 60 * 1000);
+    const labelLooksKharif = /kharif|soybean/i.test(configuredLabel);
+    label = configuredLabel && !labelLooksKharif ? configuredLabel : `Rabi ${parts.year}-${String(parts.year + 1).slice(-2)}`;
+  } else if (curMd < rabiEndExMd) {
+    // Jan - Apr 30: Rabi season started previous Nov 1 and ends after rabiEndMonthDay (May 1 exclusive)
     startUtc = istMidnightToUtc(parts.year - 1, rm, rd);
+    endUtc = rabiEndExclusive;
+    const labelLooksKharif = /kharif|soybean/i.test(configuredLabel);
+    label = configuredLabel && !labelLooksKharif ? configuredLabel : `Rabi ${parts.year - 1}-${String(parts.year).slice(-2)}`;
+  } else {
+    // Inter-season Zaid window (e.g. May 1 - May 31)
+    startUtc = rabiEndExclusive;
     endUtc = istMidnightToUtc(parts.year, km, kd);
-    label = seasonConfig?.activeSeasonName || `Rabi ${parts.year - 1}-${String(parts.year).slice(-2)}`;
+    label = `Zaid ${parts.year}`;
   }
 
   return {

@@ -6,17 +6,18 @@ function parsePagination(q = {}, allowed = ['createdAt']) { const p = _baseParse
 import crypto from 'node:crypto';
 import { generateBusinessCode } from '../../shared/codeGen.js';
 const generateIdempotencyKey = (scope, part) => `${scope}:${part || crypto.randomUUID()}`;
-import { toDecimal, moneyNum as toMoneyNumber } from '../../shared/decimal.js';
+import { ZERO, toDecimal, roundMoney, moneyNum as toMoneyNumber } from '../../shared/decimal.js';
+import { getIstDateParts, istMidnightToUtc } from '../../shared/dates.js';
 import * as farmerAdapter from './adapters/farmerAdapter.js';
 import * as notificationAdapter from './adapters/notificationAdapter.js';
 import { recordAuditLog } from '../../middleware/audit.js';
-const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req }) => recordAuditLog({ req, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
+const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req, tx }) => recordAuditLog({ req, tx, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-function startOfUtcDay(date) {
-  const d = new Date(date);
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+function startOfIstDay(date) {
+  const parts = getIstDateParts(new Date(date));
+  return istMidnightToUtc(parts.year, parts.month, parts.day).getTime();
 }
 
 /**
@@ -158,11 +159,11 @@ async function listToolRentals(query = {}) {
     prisma.toolRental.count({ where }),
   ]);
 
-  const nowMs = startOfUtcDay(new Date());
+  const nowMs = startOfIstDay(new Date());
   const enriched = items.map((r) => {
     const isLive = r.status === 'CHECKED_OUT' || r.status === 'OVERDUE';
     const currentLateDays = isLive
-      ? Math.max(0, Math.floor((nowMs - startOfUtcDay(r.expectedReturnAt)) / MS_PER_DAY))
+      ? Math.max(0, Math.ceil((nowMs - startOfIstDay(r.expectedReturnAt)) / MS_PER_DAY))
       : r.lateDays;
     return {
       ...r,
@@ -193,7 +194,7 @@ async function checkoutTool(payload, user, req) {
   const checkedOutAt = payload.checkedOutAt ? new Date(payload.checkedOutAt) : new Date();
   const expectedReturnAt = new Date(payload.expectedReturnAt);
 
-  if (startOfUtcDay(expectedReturnAt) < startOfUtcDay(checkedOutAt)) {
+  if (startOfIstDay(expectedReturnAt) < startOfIstDay(checkedOutAt)) {
     throw errors.badRequest('Expected return date cannot be before checkout date.');
   }
 
@@ -205,16 +206,31 @@ async function checkoutTool(payload, user, req) {
     );
   }
 
-  // Resolve farmer via Udit's farmer service contract (or clearly labeled dev adapter)
-  const farmerInfo = await farmerAdapter.getFarmerById(payload.farmerId);
-  const farmerNameSnapshot = payload.farmerNameSnapshot || farmerInfo?.name;
-  if (!farmerNameSnapshot) {
-    throw errors.badRequest('Farmer not found. Provide a valid farmerId or farmerNameSnapshot.');
+  // Only SUPER_ADMIN or INVENTORY_MANAGER may override default daily rate / deposit
+  const canOverridePricing = user?.role === 'SUPER_ADMIN' || user?.role === 'INVENTORY_MANAGER';
+  if (
+    !canOverridePricing &&
+    (payload.dailyRate !== undefined || payload.lateDailyRate !== undefined || payload.securityDeposit !== undefined)
+  ) {
+    throw errors.forbidden(
+      'Only SUPER_ADMIN or INVENTORY_MANAGER may override tool rental rates or security deposits.',
+      'PRICING_OVERRIDE_FORBIDDEN'
+    );
   }
+
+  // Verify farmer exists in Udit's live farmers table
+  const farmerInfo = await farmerAdapter.getFarmerById(payload.farmerId);
+  if (!farmerInfo) {
+    throw errors.notFound(
+      `Farmer '${payload.farmerId}' was not found in the live farmers directory.`,
+      'FARMER_NOT_FOUND'
+    );
+  }
+  const farmerNameSnapshot = payload.farmerNameSnapshot || farmerInfo.name;
 
   const plannedDays = Math.max(
     1,
-    Math.round((startOfUtcDay(expectedReturnAt) - startOfUtcDay(checkedOutAt)) / MS_PER_DAY)
+    Math.ceil((startOfIstDay(expectedReturnAt) - startOfIstDay(checkedOutAt)) / MS_PER_DAY)
   );
 
   const rental = await prisma.$transaction(async (tx) => {
@@ -360,8 +376,34 @@ async function returnTool(id, payload, user, req) {
     });
     const checkoutInsp = rental.inspections?.[0] || null;
 
+    if (actualReturnAt < new Date(rental.checkedOutAt)) {
+      throw errors.unprocessable(
+        'Actual return date cannot be earlier than checkout date.',
+        'INVALID_RETURN_DATE'
+      );
+    }
+
+    if (payload.approveForReuse && ['DAMAGED', 'UNUSABLE'].includes(payload.conditionGrade)) {
+      throw errors.unprocessable(
+        `Tools graded ${payload.conditionGrade} cannot be approved for immediate reuse.`,
+        'UNSAFE_TOOL_REUSE'
+      );
+    }
+
+    // Do not accept unverified client previouslyPaidAmount unless caller is Finance/Admin
+    if (
+      Number(payload.previouslyPaidAmount || 0) > 0 &&
+      user?.role !== 'SUPER_ADMIN' &&
+      user?.role !== 'ACCOUNTANT'
+    ) {
+      throw errors.forbidden(
+        'previouslyPaidAmount can only be recorded by ACCOUNTANT or SUPER_ADMIN after payment verification.',
+        'UNVERIFIED_PRIOR_PAYMENT'
+      );
+    }
+
     // Phase 2 §7: Damage charges require authorized approval
-    if (Number(payload.approvedDamageCharge || 0) > 0 && payload.damageApproved === false) {
+    if (Number(payload.approvedDamageCharge || 0) > 0 && payload.damageApproved !== true) {
       throw errors.unprocessable(
         'Damage charges require authorized approval before settling the deposit.',
         'DAMAGE_APPROVAL_REQUIRED'
@@ -370,7 +412,7 @@ async function returnTool(id, payload, user, req) {
 
     const lateDays = Math.max(
       0,
-      Math.floor((startOfUtcDay(actualReturnAt) - startOfUtcDay(rental.expectedReturnAt)) / MS_PER_DAY)
+      Math.ceil((startOfIstDay(actualReturnAt) - startOfIstDay(rental.expectedReturnAt)) / MS_PER_DAY)
     );
 
     const calc = calculateSettlementAmounts({
@@ -438,18 +480,23 @@ async function returnTool(id, payload, user, req) {
       data: { condition: newCondition },
     });
 
-    // Settle deposit liability idempotently
+    // Keep deposit HELD with balanceHeld reflecting refundable amount until Finance confirms the refund!
     if (rental.deposit) {
-      let depositStatus = 'REFUNDED';
-      if (calc.depositDeduction > 0 && calc.depositRefund > 0) depositStatus = 'PARTIALLY_REFUNDED';
-      else if (calc.depositDeduction > 0 && calc.depositRefund === 0) depositStatus = 'FORFEITED';
+      const heldBefore = roundMoney(rental.deposit.balanceHeld);
+      const deductionDec = roundMoney(calc.depositDeduction);
+      const refundDueDec = roundMoney(calc.depositRefund);
+
+      let depositStatus = 'HELD';
+      if (refundDueDec.eq(ZERO)) {
+        depositStatus = deductionDec.gt(ZERO) ? 'FORFEITED' : heldBefore.eq(ZERO) ? 'REFUNDED' : 'HELD';
+      }
 
       await tx.deposit.update({
         where: { id: rental.deposit.id },
         data: {
-          amountDeducted: toDecimal(calc.depositDeduction),
-          amountRefunded: toDecimal(calc.depositRefund),
-          balanceHeld: toDecimal(0),
+          amountDeducted: deductionDec,
+          amountRefunded: ZERO, // Not refunded yet — Finance must confirm payout
+          balanceHeld: refundDueDec,
           status: depositStatus,
         },
       });
@@ -459,11 +506,13 @@ async function returnTool(id, payload, user, req) {
           settlementCode: generateBusinessCode('DST'),
           depositId: rental.deposit.id,
           idempotencyKey,
-          damageDeduction: toDecimal(calc.depositDeduction),
-          refundAmount: toDecimal(calc.depositRefund),
-          excessDamageBilled: toDecimal(calc.remainingDamageDue),
+          damageDeduction: deductionDec,
+          refundAmount: ZERO,
+          excessDamageBilled: roundMoney(calc.remainingDamageDue),
           settlementReference: payload.settlementReference || null,
-          notes: payload.notes || `Return settlement for ${rental.rentalCode}`,
+          notes:
+            payload.notes ||
+            `Return settlement for ${rental.rentalCode}${refundDueDec.gt(ZERO) ? ` (refund ₹${refundDueDec.toFixed(2)} pending Finance confirmation)` : ''}`,
           settledById: user?.id || null,
         },
       });
@@ -514,9 +563,9 @@ async function listOverdueRentals() {
     });
   }
 
-  const nowDay = startOfUtcDay(now);
+  const nowDay = startOfIstDay(now);
   return active.map((r) => {
-    const overdueDays = Math.max(1, Math.floor((nowDay - startOfUtcDay(r.expectedReturnAt)) / MS_PER_DAY));
+    const overdueDays = Math.max(1, Math.ceil((nowDay - startOfIstDay(r.expectedReturnAt)) / MS_PER_DAY));
     const estimatedLateCharges = Number((overdueDays * toMoneyNumber(r.lateDailyRateSnapshot)).toFixed(2));
     return {
       ...r,
@@ -533,9 +582,15 @@ async function sendOverdueReminder(id, user, req) {
     include: { equipment: true },
   });
   if (!rental) throw errors.notFound('Tool rental not found');
+  if (['RETURNED', 'LOST'].includes(rental.status)) {
+    throw errors.unprocessable(
+      `Cannot send overdue reminder for a ${rental.status} tool rental.`,
+      'INVALID_RENTAL_STATUS'
+    );
+  }
 
-  const nowDay = startOfUtcDay(new Date());
-  const overdueDays = Math.max(0, Math.floor((nowDay - startOfUtcDay(rental.expectedReturnAt)) / MS_PER_DAY));
+  const nowDay = startOfIstDay(new Date());
+  const overdueDays = Math.max(0, Math.ceil((nowDay - startOfIstDay(rental.expectedReturnAt)) / MS_PER_DAY));
   const estLate = Number((overdueDays * toMoneyNumber(rental.lateDailyRateSnapshot)).toFixed(2));
 
   const message = `नमस्ते ${rental.farmerNameSnapshot} जी, आपके पास धरती एग्री रेंटल्स का ${rental.equipment.name} (${rental.equipment.equipmentCode}) वापसी हेतु ${overdueDays} दिन विलंबित है। अनुमानित विलंब शुल्क: ₹${estLate}। कृपया शीघ्र लौटाएं।`;
@@ -621,12 +676,12 @@ async function listDeposits(query = {}) {
 }
 
 async function settleDeposit(depositId, payload, user, req) {
-  const idempotencyKey = payload.idempotencyKey || generateIdempotencyKey('dep-settle', depositId);
-  const existingSettlement = await prisma.depositSettlement.findUnique({ where: { idempotencyKey } });
-  if (existingSettlement) {
-    const dep = await prisma.deposit.findUnique({ where: { id: depositId }, include: { settlements: true } });
-    return { deposit: dep, settlement: existingSettlement, deduplicated: true };
-  }
+  const idempotencyKey =
+    payload.idempotencyKey ||
+    generateIdempotencyKey(
+      'dep-settle',
+      `${depositId}:${payload.damageDeduction}:${payload.refundAmount}:${Date.now()}:${crypto.randomBytes(4).toString('hex')}`
+    );
 
   return prisma.$transaction(async (tx) => {
     const rows = await tx.$queryRaw`
@@ -634,22 +689,34 @@ async function settleDeposit(depositId, payload, user, req) {
       FROM deposits WHERE id = ${depositId}::uuid FOR UPDATE
     `;
     if (!rows.length) throw errors.notFound('Deposit not found');
-    const held = Number(rows[0].balanceHeld);
-    const totalSettledNow = Number(payload.damageDeduction) + Number(payload.refundAmount);
-    if (totalSettledNow > held + 0.001) {
-      throw errors.unprocessable(`Deduction + refund (₹${totalSettledNow}) exceeds held deposit balance (₹${held}).`
+
+    const existingSettlement = await tx.depositSettlement.findUnique({ where: { idempotencyKey } });
+    if (existingSettlement) {
+      const dep = await tx.deposit.findUnique({ where: { id: depositId }, include: { settlements: true } });
+      return { deposit: dep, settlement: existingSettlement, deduplicated: true };
+    }
+
+    const heldDec = roundMoney(rows[0].balanceHeld);
+    const damageDec = roundMoney(payload.damageDeduction);
+    const refundDec = roundMoney(payload.refundAmount);
+    const totalSettledDec = roundMoney(damageDec.plus(refundDec));
+    if (totalSettledDec.gt(heldDec)) {
+      throw errors.unprocessable(
+        `Deduction + refund (₹${totalSettledDec.toFixed(2)}) exceeds held deposit balance (₹${heldDec.toFixed(2)}).`
       );
     }
 
-    const newBalance = Number((held - totalSettledNow).toFixed(2));
-    const newDeducted = Number((Number(rows[0].amountDeducted) + Number(payload.damageDeduction)).toFixed(2));
-    const newRefunded = Number((Number(rows[0].amountRefunded) + Number(payload.refundAmount)).toFixed(2));
+    const newBalanceDec = roundMoney(heldDec.minus(totalSettledDec));
+    const newDeductedDec = roundMoney(toDecimal(rows[0].amountDeducted).plus(damageDec));
+    const newRefundedDec = roundMoney(toDecimal(rows[0].amountRefunded).plus(refundDec));
 
     let status = 'HELD';
-    if (newBalance === 0) {
-      if (newDeducted > 0 && newRefunded > 0) status = 'PARTIALLY_REFUNDED';
-      else if (newDeducted > 0) status = 'FORFEITED';
+    if (newBalanceDec.eq(ZERO)) {
+      if (newDeductedDec.gt(ZERO) && newRefundedDec.gt(ZERO)) status = 'PARTIALLY_REFUNDED';
+      else if (newDeductedDec.gt(ZERO)) status = 'FORFEITED';
       else status = 'REFUNDED';
+    } else if (newRefundedDec.gt(ZERO)) {
+      status = 'PARTIALLY_REFUNDED';
     }
 
     const settlement = await tx.depositSettlement.create({
@@ -657,9 +724,9 @@ async function settleDeposit(depositId, payload, user, req) {
         settlementCode: generateBusinessCode('DST'),
         depositId,
         idempotencyKey,
-        damageDeduction: toDecimal(payload.damageDeduction),
-        refundAmount: toDecimal(payload.refundAmount),
-        excessDamageBilled: toDecimal(payload.excessDamageBilled || 0),
+        damageDeduction: damageDec,
+        refundAmount: refundDec,
+        excessDamageBilled: roundMoney(payload.excessDamageBilled || 0),
         settlementReference: payload.settlementReference || null,
         notes: payload.notes || null,
         settledById: user?.id || null,
@@ -669,9 +736,9 @@ async function settleDeposit(depositId, payload, user, req) {
     const deposit = await tx.deposit.update({
       where: { id: depositId },
       data: {
-        amountDeducted: toDecimal(newDeducted),
-        amountRefunded: toDecimal(newRefunded),
-        balanceHeld: toDecimal(newBalance),
+        amountDeducted: newDeductedDec,
+        amountRefunded: newRefundedDec,
+        balanceHeld: newBalanceDec,
         status,
       },
       include: { settlements: true },
@@ -682,8 +749,14 @@ async function settleDeposit(depositId, payload, user, req) {
       action: 'DEPOSIT_SETTLED',
       entityType: 'Deposit',
       entityId: depositId,
-      afterData: { damageDeduction: payload.damageDeduction, refundAmount: payload.refundAmount, status },
+      afterData: {
+        damageDeduction: Number(damageDec.toFixed(2)),
+        refundAmount: Number(refundDec.toFixed(2)),
+        balanceHeld: Number(newBalanceDec.toFixed(2)),
+        status,
+      },
       req,
+      tx,
     });
 
     return { deposit, settlement, deduplicated: false };

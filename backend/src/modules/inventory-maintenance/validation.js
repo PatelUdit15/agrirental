@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
 const uuid = z.string().uuid();
+const uuidParamSchema = z.object({ id: uuid });
+const compatibilityValidateSchema = z.object({
+  primaryEquipmentId: uuid,
+  attachmentEquipmentId: uuid,
+});
 const nonNegNum = z.coerce.number().finite().min(0);
 const posNum = z.coerce.number().finite().positive();
 
@@ -96,7 +101,7 @@ const toolReturnSchema = z.object({
   checklist: z.record(z.string(), z.any()).optional(),
   damageFound: z.boolean().default(false),
   approvedDamageCharge: nonNegNum.default(0),
-  damageApproved: z.boolean().default(true),
+  damageApproved: z.boolean().default(false),
   previouslyPaidAmount: nonNegNum.default(0),
   photoUrls: z.array(z.string()).optional(),
   approveForReuse: z.boolean().default(false),
@@ -304,5 +309,5 @@ const purchaseOrderReceiveSchema = z.object({
 });
 
 
-export { equipmentTypeCreateSchema, equipmentTypeUpdateSchema, equipmentCreateSchema, equipmentUpdateSchema, equipmentConditionSchema, compatibilityCreateSchema, meterReadingSchema, toolCheckoutSchema, toolReturnSchema, toolFollowUpSchema, depositSettleSchema, fuelLogCreateSchema, fuelLogCorrectSchema, maintenanceScheduleCreateSchema, maintenanceRecordCreateSchema, maintenanceCompleteSchema, breakdownCreateSchema, repairUpdateSchema, sparePartCreateSchema, sparePartUpdateSchema, stockMovementCreateSchema, supplierCreateSchema, supplierUpdateSchema, purchaseOrderCreateSchema, purchaseOrderReceiveSchema };
+export { uuidParamSchema, compatibilityValidateSchema, equipmentTypeCreateSchema, equipmentTypeUpdateSchema, equipmentCreateSchema, equipmentUpdateSchema, equipmentConditionSchema, compatibilityCreateSchema, meterReadingSchema, toolCheckoutSchema, toolReturnSchema, toolFollowUpSchema, depositSettleSchema, fuelLogCreateSchema, fuelLogCorrectSchema, maintenanceScheduleCreateSchema, maintenanceRecordCreateSchema, maintenanceCompleteSchema, breakdownCreateSchema, repairUpdateSchema, sparePartCreateSchema, sparePartUpdateSchema, stockMovementCreateSchema, supplierCreateSchema, supplierUpdateSchema, purchaseOrderCreateSchema, purchaseOrderReceiveSchema };
 

@@ -3,7 +3,19 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { Plus, Bell, ArrowLeft } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
-import { formatINR, formatDateIST, formatDateTimeIST, extractErrorMessage } from '../../utils/format.js';
+import { formatINR, formatDateIST, formatDateTimeIST, extractErrorMessage, todayIstIso } from '../../utils/format.js';
+
+function istDayStartMs(dateStr) {
+  if (!dateStr) return NaN;
+  const trimmed = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return Date.parse(`${trimmed}T00:00:00Z`);
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return NaN;
+  const istDay = new Date(d.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return Date.parse(`${istDay}T00:00:00Z`);
+}
 import { useToast } from '../../context/ToastContext.jsx';
 import {
   PageHeader,
@@ -128,7 +140,7 @@ export function ToolCheckoutPage() {
   const toolsQ = useQuery({ queryKey: ['tools'], queryFn: () => unwrap(api.get('/tools')) });
   const farmersQ = useQuery({ queryKey: ['adapter-farmers'], queryFn: () => unwrap(api.get('/adapters/farmers')) });
 
-  const defaultDue = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const defaultDue = todayIstIso(2);
   const [form, setForm] = useState({
     equipmentId: '',
     farmerId: '',
@@ -149,7 +161,7 @@ export function ToolCheckoutPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['tools'] });
       qc.invalidateQueries({ queryKey: ['tool-rentals'] });
-      qc.invalidateQueries({ queryKey: ['deposits'] });
+      qc.invalidateQueries({ queryKey: ['tool-deposits'] });
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Tool checked out & deposit liability recorded');
       navigate('/tool-rentals');
@@ -167,6 +179,15 @@ export function ToolCheckoutPage() {
       </Link>
       <PageHeader title="Tool Checkout" subtitle="Security deposit is recorded as a refundable liability, never rental revenue." />
       <div className="rounded-card border border-border bg-card p-card">
+        {farmersQ.isError && (
+          <div className="mb-4">
+            <ErrorState
+              title="Could not load farmers list"
+              message={extractErrorMessage(farmersQ.error)}
+              onRetry={() => farmersQ.refetch()}
+            />
+          </div>
+        )}
         <div className="mb-4 rounded-btn border border-info/25 bg-[#dbeafe]/50 px-3 py-2 text-[12px] text-info">
           Farmer dropdown reads live from Udit's <code>public.farmers</code> table ({farmers.length} active farmer(s)).
         </div>
@@ -181,7 +202,22 @@ export function ToolCheckoutPage() {
           }}
           className="space-y-4"
         >
-          <Select label="Available Tool" required placeholder="Select tool..." value={form.equipmentId} onChange={(e) => setForm({ ...form, equipmentId: e.target.value })} options={availableTools.map((t) => ({ value: t.id, label: `${t.equipmentCode} — ${t.name}` }))} />
+          <Select
+            label="Available Tool"
+            required
+            placeholder="Select tool..."
+            value={form.equipmentId}
+            onChange={(e) => {
+              const selectedTool = availableTools.find((t) => t.id === e.target.value);
+              setForm({
+                ...form,
+                equipmentId: e.target.value,
+                dailyRate: selectedTool ? String(selectedTool.dailyRate ?? 300) : form.dailyRate,
+                securityDeposit: selectedTool ? String(selectedTool.securityDeposit ?? 1000) : form.securityDeposit,
+              });
+            }}
+            options={availableTools.map((t) => ({ value: t.id, label: `${t.equipmentCode} — ${t.name}` }))}
+          />
           <Select label="Farmer" required placeholder="Select farmer..." value={form.farmerId} onChange={(e) => setForm({ ...form, farmerId: e.target.value })} options={farmers.map((f) => ({ value: f.id, label: `${f.name}${f.village ? ` (${f.village})` : ''} — ${f.phone}` }))} />
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Input label="Expected Return Date" type="date" required value={form.expectedReturnAt} onChange={(e) => setForm({ ...form, expectedReturnAt: e.target.value })} />
@@ -236,7 +272,7 @@ export function ToolReturnPage() {
   const q = useQuery({ queryKey: ['tool-rental', id], queryFn: () => unwrap(api.get(`/tool-rentals/${id}`)) });
 
   const [form, setForm] = useState({
-    actualReturnAt: new Date().toISOString().slice(0, 10),
+    actualReturnAt: todayIstIso(),
     conditionGrade: 'GOOD',
     damageFound: false,
     approvedDamageCharge: '0',
@@ -250,7 +286,7 @@ export function ToolReturnPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['tool-rentals'] });
       qc.invalidateQueries({ queryKey: ['tools'] });
-      qc.invalidateQueries({ queryKey: ['deposits'] });
+      qc.invalidateQueries({ queryKey: ['tool-deposits'] });
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Tool returned & deposit settlement calculated');
       navigate('/tool-rentals');
@@ -262,9 +298,12 @@ export function ToolReturnPage() {
   if (q.error) return <ErrorState message={extractErrorMessage(q.error)} onRetry={q.refetch} />;
   const r = q.data;
 
-  const dueMs = new Date(r.expectedReturnAt).setUTCHours(0, 0, 0, 0);
-  const retMs = new Date(form.actualReturnAt).setUTCHours(0, 0, 0, 0);
-  const lateDays = Math.max(0, Math.floor((retMs - dueMs) / (24 * 60 * 60 * 1000)));
+  const dueMs = istDayStartMs(r.expectedReturnAt);
+  const retMs = istDayStartMs(form.actualReturnAt);
+  const lateDays =
+    Number.isFinite(dueMs) && Number.isFinite(retMs)
+      ? Math.max(0, Math.floor((retMs - dueMs) / (24 * 60 * 60 * 1000)))
+      : 0;
   const lateCharge = lateDays * Number(r.lateDailyRateSnapshot);
   const damage = Number(form.approvedDamageCharge || 0);
   const previouslyPaid = Number(form.previouslyPaidAmount || 0);
@@ -384,7 +423,7 @@ export function OverdueToolsPage() {
             align: 'right',
             render: (r) => (
               <div className="flex justify-end gap-2">
-                <Button variant="outline" size="sm" icon={Bell} onClick={() => remindMut.mutate(r.id)} loading={remindMut.isPending}>Remind</Button>
+                <Button variant="outline" size="sm" icon={Bell} onClick={() => remindMut.mutate(r.id)} loading={remindMut.isPending && remindMut.variables === r.id}>Remind</Button>
                 <Link to={`/tool-rentals/${r.id}/return`}><Button size="sm">Return</Button></Link>
               </div>
             ),
@@ -396,7 +435,7 @@ export function OverdueToolsPage() {
 }
 
 export function ToolDepositsPage() {
-  const q = useQuery({ queryKey: ['deposits'], queryFn: () => unwrap(api.get('/deposits')) });
+  const q = useQuery({ queryKey: ['tool-deposits'], queryFn: () => unwrap(api.get('/deposits')) });
   if (q.isLoading) return <LoadingSkeleton rows={5} variant="cards" />;
   if (q.error) return <ErrorState message={extractErrorMessage(q.error)} onRetry={q.refetch} />;
   const { items, summary } = q.data;

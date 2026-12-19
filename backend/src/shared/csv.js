@@ -4,7 +4,12 @@
 function sanitizeCell(value) {
   if (value === null || value === undefined) return '';
   let str = String(value);
-  if (/^[=+\-@\t\r]/.test(str)) {
+  const trimmed = str.trimStart();
+  const isValidNegativeNumber = typeof value === 'number'
+    ? Number.isFinite(value) && value < 0
+    : /^-\d+(?:\.\d+)?$/.test(trimmed);
+
+  if (!isValidNegativeNumber && (/^[\t\r]/.test(str) || /^[=+\-@\t\r]/.test(trimmed))) {
     str = `'${str}`;
   }
   if (/[",\n\r]/.test(str)) {

@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { hasPermission } from '../../config/navigation.js';
 import {
   PageHeader,
   Button,
@@ -18,9 +20,9 @@ import {
   Textarea,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINR, todayIstIso } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINR, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
 
-const EMPTY_LINE = {
+const createEmptyLine = () => ({
   sourceType: 'JOB',
   sourceId: '',
   serviceName: 'Tractor + Rotavator',
@@ -32,30 +34,40 @@ const EMPTY_LINE = {
   groupRateApplied: false,
   discountAmount: '0',
   isVerifiedWork: true,
-};
+  workDate: todayIstIso(),
+});
+
+const createInitialInvoiceForm = () => ({
+  farmerId: '',
+  farmerNameSnapshot: '',
+  villageNameSnapshot: '',
+  dueDate: '',
+  expectedMandiDate: '',
+  invoiceDiscountAmount: '0',
+  securityDepositCollected: '0',
+  notes: '',
+  applyTax: true,
+  items: [createEmptyLine()],
+});
 
 export default function InvoicesPage() {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   const qc = useQueryClient();
+  const canReadTaxSettings = hasPermission(user, ['admin:settings:read']);
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
 
-  const [form, setForm] = useState({
-    farmerId: '',
-    farmerNameSnapshot: '',
-    villageNameSnapshot: '',
-    dueDate: '',
-    expectedMandiDate: '',
-    invoiceDiscountAmount: '0',
-    securityDepositCollected: '0',
-    notes: '',
-    applyTax: true,
-    items: [{ ...EMPTY_LINE }],
-  });
+  const [form, setForm] = useState(createInitialInvoiceForm);
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setForm(createInitialInvoiceForm());
+  };
 
   const query = useQuery({
     queryKey: ['invoices', page, search, statusFilter],
@@ -73,18 +85,28 @@ export default function InvoicesPage() {
       const data = await unwrap(api.get('/admin/settings'));
       return (data?.items || []).find((s) => s.key === 'tax_config')?.value || null;
     },
+    enabled: canReadTaxSettings,
     staleTime: 60 * 1000,
     retry: false,
   });
+  const taxSettingsFallback = !canReadTaxSettings || taxSettingsQuery.isError || !taxSettingsQuery.data;
   const configuredGstRate = Number(taxSettingsQuery.data?.agriculturalHireGstRate ?? 0);
 
   const createMut = useMutation({
     mutationFn: (payload) => unwrap(api.post('/finance/invoices', payload)),
     onSuccess: (inv) => {
       toast.success(`Invoice ${inv.invoiceNumber} issued`);
-      setCreateOpen(false);
+      closeCreateModal();
       qc.invalidateQueries({ queryKey: ['invoices'] });
+      qc.invalidateQueries({ queryKey: ['khata'] });
+      qc.invalidateQueries({ queryKey: ['receivables'] });
+      qc.invalidateQueries({ queryKey: ['finance-deposits'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['equipment-performance'] });
+      qc.invalidateQueries({ queryKey: ['seasonal-comparison'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
       navigate(`/finance/invoices/${inv.id}`);
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -102,21 +124,26 @@ export default function InvoicesPage() {
       farmerId: form.farmerId,
       farmerNameSnapshot: form.farmerNameSnapshot,
       villageNameSnapshot: form.villageNameSnapshot || null,
-      dueDate: form.dueDate ? new Date(form.dueDate).toISOString() : null,
-      expectedMandiDate: form.expectedMandiDate ? new Date(form.expectedMandiDate).toISOString() : null,
+      dueDate: safeIsoFromDateInput(form.dueDate),
+      expectedMandiDate: safeIsoFromDateInput(form.expectedMandiDate),
       invoiceDiscountAmount: Number(form.invoiceDiscountAmount || 0),
       securityDepositCollected: Number(form.securityDepositCollected || 0),
       applyTax: form.applyTax,
       notes: form.notes || null,
-      items: form.items.map((it) => ({
-        ...it,
-        quantity: Number(it.quantity),
-        unitRate: Number(it.unitRate),
-        discountAmount: Number(it.discountAmount || 0),
-        sourceId: it.sourceId || null,
-        primaryEquipmentCode: it.primaryEquipmentCode || null,
-        attachmentEquipmentCode: it.attachmentEquipmentCode || null,
-      })),
+      items: form.items.map((it) => {
+        const isAdjLine = it.sourceType === 'DISCOUNT' || it.sourceType === 'ADDITIONAL_CHARGE';
+        return {
+          ...it,
+          quantity: Number(it.quantity),
+          unitRate: Number(it.unitRate),
+          discountAmount: isAdjLine ? 0 : Number(it.discountAmount || 0),
+          isVerifiedWork: isAdjLine ? false : it.isVerifiedWork,
+          workDate: safeIsoFromDateInput(it.workDate),
+          sourceId: it.sourceId || null,
+          primaryEquipmentCode: it.primaryEquipmentCode || null,
+          attachmentEquipmentCode: it.attachmentEquipmentCode || null,
+        };
+      }),
     });
   };
 
@@ -184,7 +211,24 @@ export default function InvoicesPage() {
               { key: 'issuedAt', label: 'Issued (IST)', render: (r) => formatDateIST(r.issuedAt) },
               { key: 'totalAmount', label: 'Total', align: 'right', render: (r) => formatINR(r.totalAmount) },
               { key: 'outstandingAmount', label: 'Outstanding', align: 'right', render: (r) => formatINR(r.outstandingAmount) },
-              { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+              {
+                key: 'status',
+                label: 'Status',
+                render: (r) => {
+                  const isOverdue =
+                    Number(r.outstandingAmount) > 0 &&
+                    r.status !== 'CANCELLED' &&
+                    r.status !== 'PAID' &&
+                    r.dueDate &&
+                    new Date(r.dueDate) < new Date(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) + 'T00:00:00+05:30');
+                  return (
+                    <div className="inline-flex items-center gap-1">
+                      <StatusBadge status={r.status} />
+                      {isOverdue && <StatusBadge status="OVERDUE" />}
+                    </div>
+                  );
+                },
+              },
             ]}
           />
           <Pagination
@@ -199,7 +243,7 @@ export default function InvoicesPage() {
 
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         title="Generate Invoice from Verified Work"
         description="Backend enforces farmer verification, prevents double billing by sourceId, and calculates all amounts & tax server-side."
         size="xl"
@@ -209,7 +253,7 @@ export default function InvoicesPage() {
               Estimated total (GST {form.applyTax ? configuredGstRate : 0}%, server computes final):{' '}
               <span className="font-semibold text-ink">{formatINR(previewTotal)}</span>
             </div>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button variant="outline" onClick={closeCreateModal} disabled={createMut.isPending}>
               Cancel
             </Button>
             <Button loading={createMut.isPending} onClick={handleCreate}>
@@ -267,6 +311,23 @@ export default function InvoicesPage() {
             />
           </div>
 
+          <div className="rounded-btn border border-border bg-app-bg px-3.5 py-2.5 text-[13px]">
+            <label className="flex items-center gap-2 font-medium text-ink">
+              <input
+                type="checkbox"
+                className="accent-[#287A50]"
+                checked={form.applyTax}
+                onChange={(e) => setForm({ ...form, applyTax: e.target.checked })}
+              />
+              Apply configured GST ({configuredGstRate}%)
+            </label>
+            <p className="mt-1 text-[12px] text-muted">
+              {taxSettingsFallback
+                ? 'Tax preview uses 0% fallback (system settings unavailable for this role); backend computes the authoritative GST rate.'
+                : 'Preview uses current system tax_config; backend computes and snapshots the authoritative GST rate on issue.'}
+            </p>
+          </div>
+
           <div className="rounded-card border border-border bg-app-bg/60 p-4">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[14px] font-semibold text-ink">Line Items</h3>
@@ -274,13 +335,15 @@ export default function InvoicesPage() {
                 variant="secondary"
                 size="sm"
                 icon={Plus}
-                onClick={() => setForm((p) => ({ ...p, items: [...p.items, { ...EMPTY_LINE, workDate: todayIstIso() }] }))}
+                onClick={() => setForm((p) => ({ ...p, items: [...p.items, createEmptyLine()] }))}
               >
                 Add Line
               </Button>
             </div>
             <div className="space-y-3">
-              {form.items.map((line, idx) => (
+              {form.items.map((line, idx) => {
+                const isAdjLine = line.sourceType === 'DISCOUNT' || line.sourceType === 'ADDITIONAL_CHARGE';
+                return (
                 <div key={idx} className="rounded-btn border border-border bg-card p-3 space-y-3">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
                     <Select
@@ -338,13 +401,15 @@ export default function InvoicesPage() {
                       value={line.unitRate}
                       onChange={(e) => updateLine(idx, 'unitRate', e.target.value)}
                     />
-                    <Input
-                      label="Line Discount (₹)"
-                      type="number"
-                      step="0.01"
-                      value={line.discountAmount}
-                      onChange={(e) => updateLine(idx, 'discountAmount', e.target.value)}
-                    />
+                    {!isAdjLine && (
+                      <Input
+                        label="Line Discount (₹)"
+                        type="number"
+                        step="0.01"
+                        value={line.discountAmount}
+                        onChange={(e) => updateLine(idx, 'discountAmount', e.target.value)}
+                      />
+                    )}
                     <Input
                       label="Primary Equip Code"
                       placeholder="TR-001"
@@ -358,15 +423,17 @@ export default function InvoicesPage() {
                       onChange={(e) => updateLine(idx, 'attachmentEquipmentCode', e.target.value)}
                     />
                     <div className="flex flex-col justify-end gap-1.5 pb-1">
-                      <label className="flex items-center gap-2 text-[12px] text-ink">
-                        <input
-                          type="checkbox"
-                          className="accent-[#287A50]"
-                          checked={line.isVerifiedWork}
-                          onChange={(e) => updateLine(idx, 'isVerifiedWork', e.target.checked)}
-                        />
-                        Verified Work (Ritesh)
-                      </label>
+                      {!isAdjLine && (
+                        <label className="flex items-center gap-2 text-[12px] text-ink">
+                          <input
+                            type="checkbox"
+                            className="accent-[#287A50]"
+                            checked={line.isVerifiedWork}
+                            onChange={(e) => updateLine(idx, 'isVerifiedWork', e.target.checked)}
+                          />
+                          Verified Work (Ritesh)
+                        </label>
+                      )}
                       <label className="flex items-center gap-2 text-[12px] text-ink">
                         <input
                           type="checkbox"
@@ -379,7 +446,8 @@ export default function InvoicesPage() {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

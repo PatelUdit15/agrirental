@@ -18,14 +18,23 @@ export default function AuditLogsPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [entityType, setEntityType] = useState('');
+  const [moduleFilter, setModuleFilter] = useState('');
+  const [actorRole, setActorRole] = useState('');
   const [selected, setSelected] = useState(null);
 
   const query = useQuery({
-    queryKey: ['audit-logs', page, search, entityType],
+    queryKey: ['audit-logs', page, search, entityType, moduleFilter, actorRole],
     queryFn: () =>
       unwrap(
         api.get('/admin/audit-logs', {
-          params: { page, limit: 25, search: search || undefined, entityType: entityType || undefined },
+          params: {
+            page,
+            limit: 25,
+            search: search || undefined,
+            entityType: entityType || undefined,
+            module: moduleFilter || undefined,
+            actorRole: actorRole || undefined,
+          },
         })
       ),
   });
@@ -61,13 +70,57 @@ export default function AuditLogsPage() {
               'Invoice',
               'Payment',
               'Expense',
+              'DepositLedgerEntry',
               'Payroll',
               'Loan',
               'EMIInstallment',
               'SubsidyClaim',
               'Notification',
               'NotificationTemplate',
+              'Equipment',
+              'ToolRental',
+              'FuelLog',
+              'MaintenanceRecord',
+              'BreakdownReport',
+              'RepairTask',
+              'SparePart',
+              'StockMovement',
+              'Job',
+              'JobVerification',
             ].map((e) => ({ value: e, label: e }))}
+          />
+        </div>
+        <div className="w-40">
+          <Select
+            value={moduleFilter}
+            onChange={(e) => {
+              setModuleFilter(e.target.value);
+              setPage(1);
+            }}
+            placeholder="All Modules"
+            options={['auth', 'admin', 'finance', 'notifications', 'integrations', 'operator', 'inventory', 'maintenance'].map((m) => ({
+              value: m,
+              label: m.toUpperCase(),
+            }))}
+          />
+        </div>
+        <div className="w-44">
+          <Select
+            value={actorRole}
+            onChange={(e) => {
+              setActorRole(e.target.value);
+              setPage(1);
+            }}
+            placeholder="All Roles"
+            options={[
+              'SUPER_ADMIN',
+              'ACCOUNTANT',
+              'BOOKING_MANAGER',
+              'FLEET_MANAGER',
+              'OPERATOR',
+              'INVENTORY_MANAGER',
+              'MECHANIC',
+            ].map((r) => ({ value: r, label: r.replace(/_/g, ' ') }))}
           />
         </div>
       </FilterBar>
@@ -84,6 +137,7 @@ export default function AuditLogsPage() {
               { key: 'createdAt', label: 'Timestamp (IST)', render: (r) => formatDateTimeIST(r.createdAt) },
               { key: 'action', label: 'Action', render: (r) => <StatusBadge status="INFO" label={r.action} tone="info" /> },
               { key: 'entityType', label: 'Entity' },
+              { key: 'module', label: 'Module', render: (r) => r.module || '—' },
               { key: 'actorEmail', label: 'Actor', render: (r) => r.actorEmail || 'System' },
               { key: 'actorRole', label: 'Role', render: (r) => r.actorRole || '—' },
               { key: 'ipAddress', label: 'IP', render: (r) => r.ipAddress || '—' },
@@ -124,6 +178,20 @@ export default function AuditLogsPage() {
                 <p className="text-muted">IP Address</p>
                 <p className="font-mono text-[12px] text-ink">{selected.ipAddress || '—'}</p>
               </div>
+              <div>
+                <p className="text-muted">Module</p>
+                <p className="font-medium text-ink">{selected.module || '—'}</p>
+              </div>
+              <div>
+                <p className="text-muted">Request Ref</p>
+                <p className="font-mono text-[12px] text-ink">{selected.requestRef || '—'}</p>
+              </div>
+              {selected.reason && (
+                <div className="col-span-2">
+                  <p className="text-muted">Reason</p>
+                  <p className="font-medium text-ink">{selected.reason}</p>
+                </div>
+              )}
             </div>
             <div>
               <p className="mb-1 font-semibold text-ink">Before Snapshot</p>

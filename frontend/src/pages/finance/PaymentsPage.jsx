@@ -18,7 +18,23 @@ import {
   ConfirmDialog,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINRPrecise } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINRPrecise, safeIsoFromDateInput } from '../../utils/format.js';
+
+const INITIAL_PAYMENT_FORM = {
+  farmerId: '',
+  farmerNameSnapshot: '',
+  villageNameSnapshot: '',
+  method: 'CASH',
+  amount: '',
+  referenceNumber: '',
+  upiTransactionRef: '',
+  expectedMandiDate: '',
+  recipientPhone: '',
+  sendReceiptNotification: false,
+  invoiceId: '',
+  allocationAmount: '',
+  notes: '',
+};
 
 export default function PaymentsPage() {
   const toast = useToast();
@@ -30,21 +46,25 @@ export default function PaymentsPage() {
   const [reverseTarget, setReverseTarget] = useState(null);
   const [reverseReason, setReverseReason] = useState('');
 
-  const [form, setForm] = useState({
-    farmerId: '',
-    farmerNameSnapshot: '',
-    villageNameSnapshot: '',
-    method: 'CASH',
-    amount: '',
-    referenceNumber: '',
-    upiTransactionRef: '',
-    expectedMandiDate: '',
-    recipientPhone: '',
-    sendReceiptNotification: false,
-    invoiceId: '',
-    allocationAmount: '',
-    notes: '',
-  });
+  const [form, setForm] = useState({ ...INITIAL_PAYMENT_FORM });
+  const [allocationTouched, setAllocationTouched] = useState(false);
+
+  const closeRecordModal = () => {
+    setRecordOpen(false);
+    setForm({ ...INITIAL_PAYMENT_FORM });
+    setAllocationTouched(false);
+  };
+
+  const invalidatePaymentRelated = () => {
+    qc.invalidateQueries({ queryKey: ['payments'] });
+    qc.invalidateQueries({ queryKey: ['invoices'] });
+    qc.invalidateQueries({ queryKey: ['khata'] });
+    qc.invalidateQueries({ queryKey: ['receivables'] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+    qc.invalidateQueries({ queryKey: ['owner-summary'] });
+    qc.invalidateQueries({ queryKey: ['reconciliation'] });
+  };
 
   const query = useQuery({
     queryKey: ['payments', page, search, methodFilter],
@@ -57,22 +77,20 @@ export default function PaymentsPage() {
   });
 
   // Load open invoices for optional allocation helper
+  const trimmedFarmerId = form.farmerId.trim();
   const openInvQuery = useQuery({
-    queryKey: ['open-invoices-for-payment', form.farmerId],
+    queryKey: ['open-invoices-for-payment', trimmedFarmerId],
     queryFn: () =>
-      unwrap(api.get('/finance/invoices', { params: { farmerId: form.farmerId, limit: 50 } })),
-    enabled: recordOpen && Boolean(form.farmerId.trim()),
+      unwrap(api.get('/finance/invoices', { params: { farmerId: trimmedFarmerId, limit: 50 } })),
+    enabled: recordOpen && Boolean(trimmedFarmerId),
   });
 
   const recordMut = useMutation({
     mutationFn: (payload) => unwrap(api.post('/finance/payments', payload)),
     onSuccess: (p) => {
       toast.success(`Payment ${p.paymentNumber} recorded (${p.status})`);
-      setRecordOpen(false);
-      qc.invalidateQueries({ queryKey: ['payments'] });
-      qc.invalidateQueries({ queryKey: ['invoices'] });
-      qc.invalidateQueries({ queryKey: ['khata'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      closeRecordModal();
+      invalidatePaymentRelated();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -83,10 +101,7 @@ export default function PaymentsPage() {
       toast.success('Payment reversed and invoice balances recalculated');
       setReverseTarget(null);
       setReverseReason('');
-      qc.invalidateQueries({ queryKey: ['payments'] });
-      qc.invalidateQueries({ queryKey: ['invoices'] });
-      qc.invalidateQueries({ queryKey: ['khata'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      invalidatePaymentRelated();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -97,7 +112,7 @@ export default function PaymentsPage() {
         ? [{ invoiceId: form.invoiceId, amount: Number(form.allocationAmount) }]
         : [];
     recordMut.mutate({
-      farmerId: form.farmerId,
+      farmerId: form.farmerId.trim(),
       farmerNameSnapshot: form.farmerNameSnapshot,
       villageNameSnapshot: form.villageNameSnapshot || null,
       method: form.method,
@@ -105,7 +120,7 @@ export default function PaymentsPage() {
       referenceNumber: form.referenceNumber || null,
       upiTransactionRef: form.method === 'UPI' ? form.upiTransactionRef : null,
       isManualVerification: true,
-      expectedMandiDate: form.expectedMandiDate ? new Date(form.expectedMandiDate).toISOString() : null,
+      expectedMandiDate: safeIsoFromDateInput(form.expectedMandiDate),
       recipientPhone: form.recipientPhone || null,
       sendReceiptNotification: form.sendReceiptNotification,
       notes: form.notes || null,
@@ -120,8 +135,8 @@ export default function PaymentsPage() {
   return (
     <div>
       <PageHeader
-        title="Payments & Receipts"
-        subtitle="Cash, manually verified UPI references, partial payments, harvest credit commitments, allocations, and authorized reversals"
+        title="Payments, Receipts & Advances"
+        subtitle="Cash, manually verified UPI references, partial payments, advance/farmer credit balances, harvest credit commitments, and reversals"
         actions={
           <Button icon={Plus} onClick={() => setRecordOpen(true)}>
             Record Payment
@@ -171,6 +186,17 @@ export default function PaymentsPage() {
               { key: 'collectedAt', label: 'Date (IST)', render: (r) => formatDateIST(r.collectedAt) },
               { key: 'amount', label: 'Amount', align: 'right', render: (r) => formatINRPrecise(r.amount) },
               { key: 'allocatedAmount', label: 'Allocated', align: 'right', render: (r) => formatINRPrecise(r.allocatedAmount) },
+              {
+                key: 'unallocatedAmount',
+                label: 'Advance / Credit',
+                align: 'right',
+                render: (r) =>
+                  Number(r.unallocatedAmount) > 0 ? (
+                    <span className="font-medium text-primary">{formatINRPrecise(r.unallocatedAmount)}</span>
+                  ) : (
+                    '—'
+                  ),
+              },
               { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
               {
                 key: 'actions',
@@ -206,13 +232,13 @@ export default function PaymentsPage() {
 
       <Modal
         open={recordOpen}
-        onClose={() => setRecordOpen(false)}
+        onClose={closeRecordModal}
         title="Record Payment / Credit Commitment"
         description="UPI payments require a unique UTR reference. Invoices are marked PAID only when confirmed allocations cover the total."
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setRecordOpen(false)}>
+            <Button variant="outline" onClick={closeRecordModal} disabled={recordMut.isPending}>
               Cancel
             </Button>
             <Button loading={recordMut.isPending} onClick={handleRecord}>
@@ -228,7 +254,7 @@ export default function PaymentsPage() {
               required
               placeholder="FRM-1001"
               value={form.farmerId}
-              onChange={(e) => setForm({ ...form, farmerId: e.target.value })}
+              onChange={(e) => setForm({ ...form, farmerId: e.target.value, invoiceId: '' })}
             />
             <Input
               label="Farmer Name"
@@ -263,7 +289,14 @@ export default function PaymentsPage() {
               step="0.01"
               required
               value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value, allocationAmount: e.target.value })}
+              onChange={(e) => {
+                const nextAmt = e.target.value;
+                setForm((prev) => ({
+                  ...prev,
+                  amount: nextAmt,
+                  allocationAmount: allocationTouched ? prev.allocationAmount : nextAmt,
+                }));
+              }}
             />
             {form.method === 'UPI' ? (
               <Input
@@ -306,7 +339,10 @@ export default function PaymentsPage() {
                 type="number"
                 step="0.01"
                 value={form.allocationAmount}
-                onChange={(e) => setForm({ ...form, allocationAmount: e.target.value })}
+                onChange={(e) => {
+                  setAllocationTouched(true);
+                  setForm({ ...form, allocationAmount: e.target.value });
+                }}
               />
             </div>
           )}
@@ -333,7 +369,10 @@ export default function PaymentsPage() {
 
       <ConfirmDialog
         open={Boolean(reverseTarget)}
-        onClose={() => setReverseTarget(null)}
+        onClose={() => {
+          setReverseTarget(null);
+          setReverseReason('');
+        }}
         title={`Reverse Payment ${reverseTarget?.paymentNumber || ''}`}
         message="This writes an immutable reversal transaction and restores outstanding balances on linked invoices."
         confirmLabel="Reverse Payment"

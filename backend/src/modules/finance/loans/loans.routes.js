@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../../middleware/auth.js';
 import { requirePermissions } from '../../../middleware/rbac.js';
 import { validate } from '../../../middleware/validate.js';
-import { loanInstallmentParamsSchema } from '../../../shared/validators.js';
+import { loanInstallmentParamsSchema, uuidParamSchema } from '../../../shared/validators.js';
 import { sendSuccess } from '../../../shared/apiResponse.js';
 import { asyncHandler } from '../../../shared/codeGen.js';
 import * as svc from './loans.service.js';
@@ -13,9 +13,39 @@ router.use(authenticate);
 router.get(
   '/',
   requirePermissions('finance:loans:read'),
-  asyncHandler(async (_req, res) => {
-    const items = await svc.listLoans();
+  validate({ query: svc.listLoansQuerySchema }),
+  asyncHandler(async (req, res) => {
+    const items = await svc.listLoans(req.query);
     return sendSuccess(res, { items }, 'Loans loaded');
+  })
+);
+
+router.get(
+  '/emis/schedule',
+  requirePermissions('finance:loans:read'),
+  asyncHandler(async (_req, res) => {
+    const loans = await svc.listLoans();
+    const emis = loans.flatMap((loan) =>
+      (loan.installments || []).map((inst) => ({
+        ...inst,
+        loanNumber: loan.loanNumber,
+        lenderName: loan.lenderName,
+        equipmentNameSnapshot: loan.equipmentNameSnapshot,
+        equipmentCodeSnapshot: loan.equipmentCodeSnapshot,
+      }))
+    );
+    emis.sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
+    return sendSuccess(res, { items: emis }, 'All EMI installments loaded');
+  })
+);
+
+router.get(
+  '/:id',
+  requirePermissions('finance:loans:read'),
+  validate({ params: uuidParamSchema }),
+  asyncHandler(async (req, res) => {
+    const found = await svc.getLoanById(req.params.id);
+    return sendSuccess(res, found, 'Loan loaded');
   })
 );
 

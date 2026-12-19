@@ -31,7 +31,7 @@ async function getApprovedFinanceExport({ from, to } = {}) {
       },
     }),
     prisma.fuelLog.findMany({
-      where: { status: 'RECORDED', ...(dateFilter ? { filledAt: dateFilter } : {}) },
+      where: { status: 'RECORDED', approvalStatus: 'APPROVED', ...(dateFilter ? { filledAt: dateFilter } : {}) },
       select: {
         id: true,
         fuelLogCode: true,
@@ -55,7 +55,7 @@ async function getApprovedFinanceExport({ from, to } = {}) {
       },
     }),
     prisma.purchaseOrder.findMany({
-      where: { status: { in: ['PARTIALLY_RECEIVED', 'RECEIVED'] } },
+      where: { status: { in: ['PARTIALLY_RECEIVED', 'RECEIVED'] }, ...(dateFilter ? { receivedAt: dateFilter } : {}) },
       select: { id: true, poCode: true, supplierId: true, totalAmount: true, receivedAt: true },
     }),
     prisma.deposit.aggregate({ where: { status: 'HELD' }, _sum: { balanceHeld: true } }),

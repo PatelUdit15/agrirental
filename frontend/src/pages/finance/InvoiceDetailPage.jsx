@@ -34,14 +34,26 @@ export default function InvoiceDetailPage() {
     queryFn: () => unwrap(api.get(`/finance/invoices/${id}`)),
   });
 
+  const invalidateInvoiceRelated = () => {
+    qc.invalidateQueries({ queryKey: ['invoice', id] });
+    qc.invalidateQueries({ queryKey: ['invoices'] });
+    qc.invalidateQueries({ queryKey: ['khata'] });
+    qc.invalidateQueries({ queryKey: ['receivables'] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+    qc.invalidateQueries({ queryKey: ['owner-summary'] });
+    qc.invalidateQueries({ queryKey: ['equipment-performance'] });
+    qc.invalidateQueries({ queryKey: ['seasonal-comparison'] });
+    qc.invalidateQueries({ queryKey: ['reconciliation'] });
+  };
+
   const adjMut = useMutation({
     mutationFn: (payload) => unwrap(api.post(`/finance/invoices/${id}/adjustments`, payload)),
     onSuccess: () => {
       toast.success('Adjustment recorded and balance updated');
       setAdjOpen(false);
       setAdjForm({ direction: 'CREDIT', amount: '', reason: '' });
-      qc.invalidateQueries({ queryKey: ['invoice', id] });
-      qc.invalidateQueries({ queryKey: ['invoices'] });
+      invalidateInvoiceRelated();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -51,8 +63,8 @@ export default function InvoiceDetailPage() {
     onSuccess: () => {
       toast.success('Invoice cancelled; verified sources unlocked for re-billing');
       setCancelOpen(false);
-      qc.invalidateQueries({ queryKey: ['invoice', id] });
-      qc.invalidateQueries({ queryKey: ['invoices'] });
+      setCancelReason('');
+      invalidateInvoiceRelated();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -276,13 +288,23 @@ export default function InvoiceDetailPage() {
 
       <Modal
         open={adjOpen}
-        onClose={() => setAdjOpen(false)}
+        onClose={() => {
+          setAdjOpen(false);
+          setAdjForm({ direction: 'CREDIT', amount: '', reason: '' });
+        }}
         title="Record Invoice Adjustment"
         description="Creates an immutable Debit or Credit Note linked to this invoice and updates the Digital Khata."
         size="sm"
         footer={
           <>
-            <Button variant="outline" onClick={() => setAdjOpen(false)}>
+            <Button
+              variant="outline"
+              disabled={adjMut.isPending}
+              onClick={() => {
+                setAdjOpen(false);
+                setAdjForm({ direction: 'CREDIT', amount: '', reason: '' });
+              }}
+            >
               Cancel
             </Button>
             <Button
@@ -323,7 +345,10 @@ export default function InvoiceDetailPage() {
 
       <ConfirmDialog
         open={cancelOpen}
-        onClose={() => setCancelOpen(false)}
+        onClose={() => {
+          setCancelOpen(false);
+          setCancelReason('');
+        }}
         title="Cancel Invoice"
         message="This will reverse the ledger debit and release linked jobs so they can be re-billed cleanly."
         confirmLabel="Cancel Invoice"

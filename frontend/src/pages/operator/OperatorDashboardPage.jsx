@@ -109,11 +109,11 @@ export default function OperatorDashboardPage() {
 
       {/* Key Metrics */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Today's Jobs" value={s.todayCount ?? 0} icon={CalendarClock} tone="info" />
-        <StatCard label="Upcoming Jobs" value={s.upcomingCount ?? 0} icon={Tractor} />
-        <StatCard label="Completed" value={s.completedCount ?? 0} icon={CheckCircle2} tone="success" />
+        <StatCard title="Today's Jobs" value={s.todayCount ?? 0} icon={CalendarClock} tone="info" />
+        <StatCard title="Upcoming Jobs" value={s.upcomingCount ?? 0} icon={Tractor} />
+        <StatCard title="Completed" value={s.completedCount ?? 0} icon={CheckCircle2} tone="success" />
         <StatCard
-          label="Approved Hours"
+          title="Approved Hours"
           value={`${Number(s.approvedWorkingHours || 0).toFixed(2)} hrs`}
           icon={Clock}
           tone="success"

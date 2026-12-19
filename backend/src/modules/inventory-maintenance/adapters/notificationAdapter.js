@@ -20,11 +20,21 @@ export async function sendNotification({
   createdById = null,
   dedupeWindowHours = 24,
 }) {
+  const normalizedRecipientId = recipientId ? String(recipientId) : null;
+  const effectiveStatus = channel === 'IN_APP' ? 'DELIVERED' : 'SIMULATED';
+  let dedupeKey = null;
+
   if (dedupeWindowHours > 0 && sourceEntityType && sourceEntityId) {
-    const since = new Date(Date.now() - dedupeWindowHours * 60 * 60 * 1000);
+    const windowMs = dedupeWindowHours * 60 * 60 * 1000;
+    const since = new Date(Date.now() - windowMs);
+    const bucket = Math.floor(Date.now() / windowMs);
+    dedupeKey = `rohit:${eventType}:${channel}:${normalizedRecipientId || recipientType}:${sourceEntityType}:${sourceEntityId}:${bucket}`;
+
     const existing = await prisma.notification.findFirst({
       where: {
         eventType,
+        channel,
+        recipientId: normalizedRecipientId,
         sourceEntityType,
         sourceEntityId: String(sourceEntityId),
         createdAt: { gte: since },
@@ -38,7 +48,8 @@ export async function sendNotification({
         status: existing.status,
         providerName: existing.providerName,
         deduplicated: true,
-        isSimulated: true,
+        isSimulated: channel !== 'IN_APP',
+        deliveryConfirmed: channel === 'IN_APP',
       };
     }
   }
@@ -52,18 +63,20 @@ export async function sendNotification({
         channel,
         language,
         recipientType,
-        recipientId: recipientId ? String(recipientId) : null,
+        recipientId: normalizedRecipientId,
         recipientName,
         recipientAddress,
         subject,
         message,
-        status: 'SENT', // Adapter records simulated send; real delivery is marked explicitly as SIMULATED_ADAPTER
-        providerName: 'SIMULATED_ADAPTER',
+        status: effectiveStatus, // Honest status: SIMULATED for non-live external channels (never SENT)
+        providerName: channel === 'IN_APP' ? 'INTERNAL_IN_APP' : 'SIMULATED_ADAPTER',
         triggerModule: 'inventory-maintenance',
         sourceEntityType,
         sourceEntityId: sourceEntityId ? String(sourceEntityId) : null,
-        metadata: { ...metadata, isSimulated: true, deliveryConfirmed: false },
+        dedupeKey,
+        metadata: { ...metadata, isSimulated: channel !== 'IN_APP', deliveryConfirmed: channel === 'IN_APP' },
         sentAt: new Date(),
+        deliveredAt: channel === 'IN_APP' ? new Date() : null,
         createdById: createdById || null,
       },
     });
@@ -73,12 +86,34 @@ export async function sendNotification({
       status: created.status,
       providerName: created.providerName,
       deduplicated: false,
+      isSimulated: channel !== 'IN_APP',
+      deliveryConfirmed: channel === 'IN_APP',
+    };
+  } catch (err) {
+    if (err?.code === 'P2002' && dedupeKey) {
+      const existing = await prisma.notification.findUnique({ where: { dedupeKey } });
+      if (existing) {
+        return {
+          id: existing.id,
+          code: existing.code,
+          status: existing.status,
+          providerName: existing.providerName,
+          deduplicated: true,
+          isSimulated: channel !== 'IN_APP',
+          deliveryConfirmed: channel === 'IN_APP',
+        };
+      }
+    }
+    console.warn('[notificationAdapter] Failed to persist notification:', err.message);
+    return {
+      id: null,
+      code,
+      status: 'FAILED',
+      providerName: 'SIMULATED_ADAPTER',
+      errorMessage: err.message,
       isSimulated: true,
       deliveryConfirmed: false,
     };
-  } catch (err) {
-    console.warn('[notificationAdapter] Fallback:', err.message);
-    return { id: null, code, status: 'SIMULATED_LOGGED', providerName: 'SIMULATED_ADAPTER', isSimulated: true, deliveryConfirmed: false };
   }
 }
 

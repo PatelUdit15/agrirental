@@ -8,6 +8,7 @@ import { sendSuccess } from '../../shared/apiResponse.js';
 import { Errors } from '../../shared/AppError.js';
 import { asyncHandler } from '../../shared/codeGen.js';
 
+import { prisma } from '../../config/db.js';
 import * as equipmentService from './equipment.service.js';
 import * as toolsService from './tools.service.js';
 import * as fuelService from './fuel.service.js';
@@ -19,7 +20,61 @@ import * as farmerAdapter from './adapters/farmerAdapter.js';
 import * as operatorAdapter from './adapters/operatorAdapter.js';
 import * as v from './validation.js';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function assertOperatorOwnsAssignment(user, { equipmentId, jobId }) {
+  if (user?.role !== ROLES.OPERATOR) return;
+
+  const jobOr = [
+    { operatorUserId: user.id },
+    ...(user.employeeCode ? [{ operatorId: user.employeeCode }] : []),
+    { resources: { some: { operatorUserId: user.id } } },
+    { segments: { some: { operatorUserId: user.id } } },
+    ...(user.employeeCode ? [{ segments: { some: { operatorId: user.employeeCode } } }] : []),
+  ];
+
+  const where = {
+    AND: [
+      { OR: jobOr },
+      ...(jobId
+        ? [
+            UUID_RE.test(String(jobId))
+              ? { id: String(jobId) }
+              : { jobNumber: String(jobId) },
+          ]
+        : []),
+      ...(equipmentId
+        ? [
+            {
+              OR: [
+                { resources: { some: { equipmentId: String(equipmentId) } } },
+                { segments: { some: { primaryEquipmentId: String(equipmentId) } } },
+                { segments: { some: { attachmentEquipmentId: String(equipmentId) } } },
+              ],
+            },
+          ]
+        : []),
+    ],
+  };
+
+  const assignedJob = await prisma.job.findFirst({ where, select: { id: true } });
+  if (!assignedJob) {
+    throw Errors.forbidden(
+      'Operators can only submit fuel logs or breakdowns for their assigned jobs and equipment.',
+      'OPERATOR_OWNERSHIP_REQUIRED'
+    );
+  }
+}
+
 const router = express.Router();
+
+// Validate UUID syntax for all :id route parameters to prevent PostgreSQL 22P02 500 errors
+router.param('id', (_req, _res, next, val) => {
+  if (!UUID_RE.test(String(val))) {
+    return next(Errors.badRequest('Invalid UUID parameter', 'INVALID_UUID'));
+  }
+  return next();
+});
 
 const INV_ONLY = requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER);
 const INV_AND_MECH = requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC);
@@ -290,7 +345,18 @@ router.post(
   requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.OPERATOR),
   validate({ body: v.fuelLogCreateSchema }),
   asyncHandler(async (req, res) => {
-    const data = await fuelService.createFuelLog(req.body, req.user, req);
+    await assertOperatorOwnsAssignment(req.user, { equipmentId: req.body.equipmentId, jobId: req.body.jobId });
+    const payload =
+      req.user.role === ROLES.OPERATOR
+        ? {
+            ...req.body,
+            approvalStatus: 'PENDING',
+            source: 'OPERATOR_PORTAL',
+            operatorId: req.user.employeeCode || req.user.id,
+            operatorName: req.user.name,
+          }
+        : req.body;
+    const data = await fuelService.createFuelLog(payload, req.user, req);
     sendSuccess(res, data, data.deduplicated ? 'Fuel log already recorded' : 'Fuel filling recorded', data.deduplicated ? 200 : 201);
   })
 );
@@ -357,7 +423,16 @@ router.post(
   requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.OPERATOR),
   validate({ body: v.breakdownCreateSchema }),
   asyncHandler(async (req, res) => {
-    const data = await maintenanceService.reportBreakdown(req.body, req.user, req);
+    await assertOperatorOwnsAssignment(req.user, { equipmentId: req.body.equipmentId, jobId: req.body.activeJobId });
+    const payload =
+      req.user.role === ROLES.OPERATOR
+        ? {
+            ...req.body,
+            reportedByOperatorId: req.user.employeeCode || req.user.id,
+            reportedByName: req.user.name,
+          }
+        : req.body;
+    const data = await maintenanceService.reportBreakdown(payload, req.user, req);
     sendSuccess(res, data, data.deduplicated ? 'Breakdown already reported' : 'Breakdown reported and equipment blocked', data.deduplicated ? 200 : 201);
   })
 );
@@ -483,11 +558,9 @@ router.post(
 router.post(
   '/equipment-compatibility/validate',
   FLEET_CONTRACT,
+  validate({ body: v.compatibilityValidateSchema }),
   asyncHandler(async (req, res) => {
-    const { primaryEquipmentId, attachmentEquipmentId } = req.body || {};
-    if (!primaryEquipmentId || !attachmentEquipmentId) {
-      throw Errors.badRequest('primaryEquipmentId and attachmentEquipmentId are required');
-    }
+    const { primaryEquipmentId, attachmentEquipmentId } = req.body;
     sendSuccess(
       res,
       await equipmentService.validateEquipmentCompatibility({ primaryEquipmentId, attachmentEquipmentId }),
@@ -541,10 +614,50 @@ router.get(
   '/inventory-reports/:reportType',
   INV_AND_MECH,
   asyncHandler(async (req, res) => {
-    const data = await reportsService.getReport(req.params.reportType, req.query);
+    let data = await reportsService.getReport(req.params.reportType, req.query);
     if (data === null) throw Errors.notFound(`Unknown report type: ${req.params.reportType}`);
 
-    if (req.query.format === 'csv' && Array.isArray(data)) {
+    if (req.query.format === 'csv') {
+      if (req.params.reportType === 'seasonal-readiness' && data && typeof data === 'object' && !Array.isArray(data)) {
+        data = [
+          ...Object.entries(data.summary || {}).map(([metric, value]) => ({
+            section: 'SUMMARY',
+            code: metric,
+            label: metric,
+            value,
+          })),
+          ...(data.overdueMaintenanceItems || []).map((i) => ({
+            section: 'OVERDUE_MAINTENANCE',
+            code: i.scheduleCode,
+            label: `${i.equipmentCode} - ${i.title}`,
+            value: `${i.overdueHours} hrs overdue`,
+          })),
+          ...(data.waitingForPartsRepairs || []).map((r) => ({
+            section: 'WAITING_FOR_PARTS',
+            code: r.repairCode,
+            label: r.equipmentCode || '',
+            value: r.requiredPartsNote || '',
+          })),
+          ...(data.criticalShortages || []).map((p) => ({
+            section: 'CRITICAL_SHORTAGE',
+            code: p.partCode,
+            label: p.name,
+            value: `${p.currentStock}/${p.minStock} ${p.unit}`,
+          })),
+          ...(data.pendingPurchaseOrders || []).map((po) => ({
+            section: 'PENDING_PO',
+            code: po.poCode,
+            label: po.supplier || '',
+            value: po.totalAmount,
+          })),
+        ];
+      } else if (!Array.isArray(data)) {
+        throw Errors.badRequest(
+          `CSV export is not supported for report '${req.params.reportType}'`,
+          'CSV_NOT_SUPPORTED'
+        );
+      }
+
       const flat = data.map((row) => {
         const out = {};
         for (const [k, v] of Object.entries(row)) {
@@ -555,7 +668,14 @@ router.get(
         return out;
       });
       const headers = flat.length ? Object.keys(flat[0]) : ['message'];
-      const csvEscape = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+      const csvEscape = (val) => {
+        let s = String(val ?? '');
+        const isNumeric = /^-?\d+(\.\d+)?$/.test(s.trim());
+        if (!isNumeric && /^[=+\-@\t\r]/.test(s)) {
+          s = `'${s}`;
+        }
+        return `"${s.replace(/"/g, '""')}"`;
+      };
       const lines = [headers.join(','), ...flat.map((r) => headers.map((h) => csvEscape(r[h])).join(','))];
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${req.params.reportType}.csv"`);
