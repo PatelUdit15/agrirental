@@ -92,6 +92,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   ],
   [ROLES.INVENTORY_MANAGER]: [
     'finance:expenses:read',
+    'finance:expenses:write',
     'notifications:read',
     'notifications:send',
   ],

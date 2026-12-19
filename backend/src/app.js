@@ -24,6 +24,9 @@ import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import operatorRoutes from './modules/operator/operator.routes.js';
 import inventoryMaintenanceRoutes from './modules/inventory-maintenance/routes.js';
+import { exotelWebhookRouter, telephonyApiRouter } from './modules/telephony/exotel.routes.js';
+import { twilioWhatsappRouter } from './modules/telephony/twilioWhatsapp.routes.js';
+import bookingRoutes from './modules/booking/booking.routes.js';
 
 export function createApp() {
   const app = express();
@@ -88,6 +91,18 @@ export function createApp() {
 
   // Operator portal routes (Ritesh scope)
   app.use('/api/v1/operator', operatorRoutes);
+
+  // Public Exotel telephony webhooks (Passthru GET/POST + webhook auth)
+  app.use('/api/webhooks/exotel', exotelWebhookRouter);
+
+  // Public Twilio WhatsApp Phase 0 webhook (POST form-urlencoded + X-Twilio-Signature)
+  app.use('/api/webhooks/twilio', twilioWhatsappRouter);
+
+  // Protected Booking Manager telephony inbox & callback APIs
+  app.use('/api/v1/telephony', telephonyApiRouter);
+
+  // Booking Manager & Agricultural Operations Command Center
+  app.use('/api/v1/booking', bookingRoutes);
 
   // Inventory & Maintenance routes (Rohit scope)
   app.use('/api/v1', inventoryMaintenanceRoutes);

@@ -62,6 +62,15 @@ import {
   PurchaseOrdersPage,
 } from '../pages/inventory/InventoryPages.jsx';
 import { SeasonalReadinessPage, InventoryReportsPage } from '../pages/inventory/SeasonalReadinessAndReportsPages.jsx';
+import CommunicationInboxPage from '../pages/booking/CommunicationInboxPage.jsx';
+import BookingDashboardPage from '../pages/booking/BookingDashboardPage.jsx';
+import InquiriesPage from '../pages/booking/InquiriesPage.jsx';
+import { FarmersPage, FieldsPage } from '../pages/booking/FarmersAndFieldsPages.jsx';
+import IndividualBookingWizardPage from '../pages/booking/IndividualBookingWizardPage.jsx';
+import BulkBookingPage from '../pages/booking/BulkBookingPage.jsx';
+import SchedulingCalendarPage from '../pages/booking/SchedulingCalendarPage.jsx';
+import { WeatherPage, ReadinessPage } from '../pages/booking/ReadinessAndWeatherPages.jsx';
+import { FairQueuePage, BookingsListPage, BookingReportsPage } from '../pages/booking/BookingsAndQueuePages.jsx';
 import {
   MechanicDashboardPage,
   MaintenanceSchedulesPage,
@@ -354,7 +363,22 @@ export function AppRoutes() {
         }
       />
 
+      {/* Booking Manager & Operations Command Center */}
+      <Route path="/booking/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><BookingDashboardPage /></ProtectedShell>} />
+      <Route path="/booking/inquiries" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><InquiriesPage /></ProtectedShell>} />
+      <Route path="/booking/new" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><IndividualBookingWizardPage /></ProtectedShell>} />
+      <Route path="/booking/bulk" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><BulkBookingPage /></ProtectedShell>} />
+      <Route path="/booking/farmers" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><FarmersPage /></ProtectedShell>} />
+      <Route path="/booking/fields" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><FieldsPage /></ProtectedShell>} />
+      <Route path="/booking/calendar" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><SchedulingCalendarPage /></ProtectedShell>} />
+      <Route path="/booking/weather" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><WeatherPage /></ProtectedShell>} />
+      <Route path="/booking/readiness" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'INVENTORY_MANAGER']}><ReadinessPage /></ProtectedShell>} />
+      <Route path="/booking/queue" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><FairQueuePage /></ProtectedShell>} />
+      <Route path="/booking/list" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><BookingsListPage /></ProtectedShell>} />
+      <Route path="/booking/reports" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><BookingReportsPage /></ProtectedShell>} />
+
       {/* Rohit — Inventory Manager & Mechanic (All 22 Required Routes) */}
+      <Route path="/booking/communications" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'INVENTORY_MANAGER']}><CommunicationInboxPage /></ProtectedShell>} />
       <Route path="/inventory/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><InventoryDashboardPage /></ProtectedShell>} />
       <Route path="/equipment" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><EquipmentListPage /></ProtectedShell>} />
       <Route path="/equipment/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><EquipmentDetailPage /></ProtectedShell>} />

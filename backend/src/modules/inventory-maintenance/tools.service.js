@@ -691,6 +691,38 @@ async function settleDeposit(depositId, payload, user, req) {
 }
 
 
+async function confirmDepositRefund(depositId, { refundReference, notes } = {}, user, req) {
+  const dep = await prisma.deposit.findUnique({ where: { id: depositId }, include: { toolRental: true } });
+  if (!dep) throw errors.notFound('Deposit not found');
+
+  const updatedRental = await prisma.toolRental.update({
+    where: { id: dep.toolRentalId },
+    data: {
+      refundStatus: 'CONFIRMED',
+      refundConfirmedAt: new Date(),
+      notes: notes ? `${dep.toolRental.notes ? dep.toolRental.notes + ' | ' : ''}Refund confirmed: ${notes}` : dep.toolRental.notes,
+    },
+  });
+
+  if (refundReference) {
+    await prisma.depositSettlement.updateMany({
+      where: { depositId },
+      data: { settlementReference: refundReference },
+    });
+  }
+
+  await auditAdapter.recordAudit({
+    user,
+    action: 'DEPOSIT_REFUND_CONFIRMED',
+    entityType: 'Deposit',
+    entityId: depositId,
+    afterData: { refundReference: refundReference || null, refundStatus: 'CONFIRMED' },
+    req,
+  });
+
+  return { deposit: dep, toolRental: updatedRental };
+}
+
 export {
   calculateSettlementAmounts,
   getChecklistTemplateForType,
@@ -704,5 +736,6 @@ export {
   updateFollowUp,
   listDeposits,
   settleDeposit,
+  confirmDepositRefund,
 };
 

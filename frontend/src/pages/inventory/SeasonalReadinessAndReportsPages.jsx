@@ -65,7 +65,6 @@ export function SeasonalReadinessPage() {
                 ({s.readyForSeason} of {s.totalOperationalFleet} non-retired assets ready)
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-muted">Formula: <code>{d.formula}</code></p>
           </div>
           <StatusBadge
             status={d.readinessScore >= 85 ? 'ACTIVE' : d.readinessScore >= 60 ? 'PENDING' : 'BREAKDOWN'}

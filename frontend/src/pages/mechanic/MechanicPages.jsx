@@ -81,10 +81,13 @@ export function MaintenanceSchedulesPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ equipmentId: '', title: '', intervalHours: '250', assignedMechanic: '' });
+  const [completeTarget, setCompleteTarget] = useState(null);
+  const [serviceForm, setServiceForm] = useState({ meterReadingAtService: '', workPerformed: '', labourCost: '0', partsCost: '0' });
+  const [form, setForm] = useState({ equipmentId: '', maintenanceType: 'PREVENTIVE', title: '', intervalHours: '250', assignedMechanic: '' });
 
   const q = useQuery({ queryKey: ['maintenance-schedules'], queryFn: () => unwrap(api.get('/maintenance/schedules')) });
   const eqQ = useQuery({ queryKey: ['equipment-all'], queryFn: () => unwrap(api.get('/equipment', { params: { limit: 50 } })) });
+  const mechQ = useQuery({ queryKey: ['adapter-mechanics'], queryFn: () => unwrap(api.get('/adapters/mechanics')) });
 
   const mut = useMutation({
     mutationFn: (p) => unwrap(api.post('/maintenance/schedules', p)),
@@ -96,8 +99,43 @@ export function MaintenanceSchedulesPage() {
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
 
+  const completeMut = useMutation({
+    mutationFn: async ({ schedule, payload }) => {
+      const rec = await unwrap(
+        api.post('/maintenance/records', {
+          equipmentId: schedule.equipmentId,
+          scheduleId: schedule.id,
+          maintenanceType: schedule.maintenanceType,
+          assignedMechanicName: schedule.assignedMechanic || null,
+          meterReadingAtService: Number(payload.meterReadingAtService),
+          labourCost: Number(payload.labourCost || 0),
+          partsCost: Number(payload.partsCost || 0),
+        })
+      );
+      return unwrap(
+        api.post(`/maintenance/records/${rec.id}/complete`, {
+          meterReadingAtService: Number(payload.meterReadingAtService),
+          workPerformed: payload.workPerformed,
+          labourCost: Number(payload.labourCost || 0),
+          partsCost: Number(payload.partsCost || 0),
+          safetyCheckApproved: true,
+        })
+      );
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['maintenance-schedules'] });
+      qc.invalidateQueries({ queryKey: ['maintenance-records'] });
+      qc.invalidateQueries({ queryKey: ['equipment'] });
+      qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+      toast.success('Service completed & next due engine hours updated');
+      setCompleteTarget(null);
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+
   if (q.error) return <ErrorState message={extractErrorMessage(q.error)} onRetry={q.refetch} />;
   const eqList = (eqQ.data?.items || []).filter((e) => e.category !== 'PORTABLE_TOOL');
+  const mechanics = mechQ.data?.items || [];
 
   return (
     <div>
@@ -123,6 +161,29 @@ export function MaintenanceSchedulesPage() {
           { key: 'currentEngineHours', label: 'Current Meter', render: (r) => fmtHrs(r.currentEngineHours) },
           { key: 'variance', label: 'Variance', render: (r) => (r.overdueHours > 0 ? <span className="font-semibold text-danger">{r.overdueHours} hrs overdue</span> : `${r.remainingHours} hrs left`) },
           { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+          {
+            key: 'action',
+            label: '',
+            align: 'right',
+            render: (r) => (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={CheckCircle2}
+                onClick={() => {
+                  setCompleteTarget(r);
+                  setServiceForm({
+                    meterReadingAtService: String(r.currentEngineHours),
+                    workPerformed: `Completed ${r.title}`,
+                    labourCost: '0',
+                    partsCost: '0',
+                  });
+                }}
+              >
+                Complete Service
+              </Button>
+            ),
+          },
         ]}
       />
       <Modal open={open} onClose={() => setOpen(false)} title="New Maintenance Schedule" size="sm">
@@ -134,12 +195,37 @@ export function MaintenanceSchedulesPage() {
           className="space-y-4"
         >
           <Select label="Equipment" required placeholder="Select..." value={form.equipmentId} onChange={(e) => setForm({ ...form, equipmentId: e.target.value })} options={eqList.map((e) => ({ value: e.id, label: `${e.equipmentCode} — ${e.name}` }))} />
+          <Select label="Maintenance Type" value={form.maintenanceType} onChange={(e) => setForm({ ...form, maintenanceType: e.target.value })} options={[{ value: 'PREVENTIVE', label: 'Preventive' }, { value: 'ROUTINE_SERVICE', label: 'Routine Service' }, { value: 'SAFETY_CHECK', label: 'Safety Check' }]} />
           <Input label="Title" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="250-Hr Full Engine Service" />
           <Input label="Service Interval (hrs)" type="number" required value={form.intervalHours} onChange={(e) => setForm({ ...form, intervalHours: e.target.value })} />
-          <Input label="Assigned Mechanic" value={form.assignedMechanic} onChange={(e) => setForm({ ...form, assignedMechanic: e.target.value })} />
+          {mechanics.length ? (
+            <Select label="Assigned Mechanic" placeholder="Select mechanic..." value={form.assignedMechanic} onChange={(e) => setForm({ ...form, assignedMechanic: e.target.value })} options={mechanics.map((m) => ({ value: m.name, label: m.name }))} />
+          ) : (
+            <Input label="Assigned Mechanic" value={form.assignedMechanic} onChange={(e) => setForm({ ...form, assignedMechanic: e.target.value })} />
+          )}
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button type="submit" loading={mut.isPending}>Create Schedule</Button>
+          </div>
+        </form>
+      </Modal>
+      <Modal open={Boolean(completeTarget)} onClose={() => setCompleteTarget(null)} title={`Complete Service — ${completeTarget?.equipment?.equipmentCode || ''}`} size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            completeMut.mutate({ schedule: completeTarget, payload: serviceForm });
+          }}
+          className="space-y-4"
+        >
+          <Input label="Service Meter Reading (hrs)" type="number" step="0.01" required value={serviceForm.meterReadingAtService} onChange={(e) => setServiceForm({ ...serviceForm, meterReadingAtService: e.target.value })} />
+          <Textarea label="Work Performed" required value={serviceForm.workPerformed} onChange={(e) => setServiceForm({ ...serviceForm, workPerformed: e.target.value })} />
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Labour Cost (₹)" type="number" min="0" value={serviceForm.labourCost} onChange={(e) => setServiceForm({ ...serviceForm, labourCost: e.target.value })} />
+            <Input label="Parts Cost (₹)" type="number" min="0" value={serviceForm.partsCost} onChange={(e) => setServiceForm({ ...serviceForm, partsCost: e.target.value })} />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setCompleteTarget(null)}>Cancel</Button>
+            <Button type="submit" loading={completeMut.isPending}>Confirm Completed</Button>
           </div>
         </form>
       </Modal>
@@ -176,10 +262,11 @@ export function BreakdownsPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ equipmentId: '', description: '', severity: 'HIGH', locationText: '', assignedMechanicName: '' });
+  const [form, setForm] = useState({ equipmentId: '', breakdownCategory: 'Belt / Drive', description: '', severity: 'HIGH', locationText: '', assignedMechanicName: '' });
 
   const q = useQuery({ queryKey: ['breakdowns'], queryFn: () => unwrap(api.get('/breakdowns')) });
   const eqQ = useQuery({ queryKey: ['equipment-heavy-brk'], queryFn: () => unwrap(api.get('/equipment', { params: { limit: 50 } })) });
+  const mechQ = useQuery({ queryKey: ['adapter-mechanics'], queryFn: () => unwrap(api.get('/adapters/mechanics')) });
 
   const mut = useMutation({
     mutationFn: (p) => unwrap(api.post('/breakdowns', p)),
@@ -196,12 +283,13 @@ export function BreakdownsPage() {
 
   if (q.error) return <ErrorState message={extractErrorMessage(q.error)} onRetry={q.refetch} />;
   const nonTools = (eqQ.data?.items || []).filter((e) => e.category !== 'PORTABLE_TOOL');
+  const mechanics = mechQ.data?.items || [];
 
   return (
     <div>
       <PageHeader
         title="Breakdown Management"
-        subtitle="Reporting a breakdown immediately blocks the machine in Udit's resource_allocations and creates a repair task."
+        subtitle="Track every reported breakdown's status, assigned mechanic, diagnosis, work done, cost, and resolution."
         actions={<Button variant="danger" icon={Plus} onClick={() => setOpen(true)}>Report Breakdown</Button>}
       />
       <DataTable
@@ -210,16 +298,32 @@ export function BreakdownsPage() {
         columns={[
           { key: 'breakdownCode', label: 'Code', render: (r) => <span className="font-semibold">{r.breakdownCode}</span> },
           { key: 'equipment', label: 'Equipment', render: (r) => `${r.equipment?.equipmentCode} — ${r.equipment?.name}` },
-          { key: 'description', label: 'Issue' },
+          { key: 'description', label: 'Issue', render: (r) => <div><div>{r.description}</div>{r.breakdownCategory && <div className="text-[11px] text-muted">{r.breakdownCategory}</div>}</div> },
           { key: 'severity', label: 'Severity', render: (r) => <StatusBadge status={r.severity} /> },
-          { key: 'reportedAt', label: 'Reported', render: (r) => formatDateTimeIST(r.reportedAt) },
+          {
+            key: 'status',
+            label: 'Repair Status',
+            render: (r) => (r.repairTask ? <StatusBadge status={r.repairTask.status} /> : <StatusBadge status="REPORTED" />),
+          },
+          {
+            key: 'workDone',
+            label: 'Work Done / Diagnosis',
+            render: (r) => (
+              <div className="max-w-[240px] whitespace-normal text-[12px]">
+                {r.repairTask?.workPerformed || r.repairTask?.diagnosis || r.repairTask?.requiredPartsNote || 'Awaiting mechanic update'}
+              </div>
+            ),
+          },
+          { key: 'cost', label: 'Cost', render: (r) => (r.repairTask ? formatINR(r.repairTask.totalCost) : '—') },
+          { key: 'resolved', label: 'Resolved?', render: (r) => (r.resolvedAt ? <StatusBadge status="ACTIVE" label={formatDateTimeIST(r.resolvedAt)} /> : <StatusBadge status="PENDING" label="Open" />) },
           {
             key: 'repair',
-            label: 'Repair Task',
+            label: 'Action',
+            align: 'right',
             render: (r) =>
               r.repairTask ? (
-                <Link to={`/mechanic/repairs/${r.repairTask.id}`} className="font-medium text-primary hover:underline">
-                  {r.repairTask.repairCode} ({humanizeEnum(r.repairTask.status)})
+                <Link to={`/mechanic/repairs/${r.repairTask.id}`}>
+                  <Button variant="outline" size="sm">Open Repair</Button>
                 </Link>
               ) : (
                 '—'
@@ -236,10 +340,30 @@ export function BreakdownsPage() {
           className="space-y-4"
         >
           <Select label="Machine" required placeholder="Select machine..." value={form.equipmentId} onChange={(e) => setForm({ ...form, equipmentId: e.target.value })} options={nonTools.map((e) => ({ value: e.id, label: `${e.equipmentCode} — ${e.name}` }))} />
-          <Select label="Severity" value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} options={[{ value: 'LOW', label: 'Low' }, { value: 'MEDIUM', label: 'Medium' }, { value: 'HIGH', label: 'High' }, { value: 'CRITICAL', label: 'Critical' }]} />
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="Breakdown Category"
+              value={form.breakdownCategory}
+              onChange={(e) => setForm({ ...form, breakdownCategory: e.target.value })}
+              options={[
+                { value: 'Belt / Drive', label: 'Belt / Drive' },
+                { value: 'Engine', label: 'Engine' },
+                { value: 'Hydraulics', label: 'Hydraulics' },
+                { value: 'Electrical', label: 'Electrical' },
+                { value: 'Tyre / Wheel', label: 'Tyre / Wheel' },
+                { value: 'Attachment / Blade', label: 'Attachment / Blade' },
+                { value: 'Other', label: 'Other' },
+              ]}
+            />
+            <Select label="Severity" value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} options={[{ value: 'LOW', label: 'Low' }, { value: 'MEDIUM', label: 'Medium' }, { value: 'HIGH', label: 'High' }, { value: 'CRITICAL', label: 'Critical' }]} />
+          </div>
           <Textarea label="Breakdown Description" required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
           <Input label="Location" value={form.locationText} onChange={(e) => setForm({ ...form, locationText: e.target.value })} />
-          <Input label="Assign Mechanic" value={form.assignedMechanicName} onChange={(e) => setForm({ ...form, assignedMechanicName: e.target.value })} />
+          {mechanics.length ? (
+            <Select label="Assign Mechanic" placeholder="Select mechanic..." value={form.assignedMechanicName} onChange={(e) => setForm({ ...form, assignedMechanicName: e.target.value })} options={mechanics.map((m) => ({ value: m.name, label: m.name }))} />
+          ) : (
+            <Input label="Assign Mechanic" value={form.assignedMechanicName} onChange={(e) => setForm({ ...form, assignedMechanicName: e.target.value })} />
+          )}
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button variant="danger" type="submit" loading={mut.isPending}>Report & Block Machine</Button>

@@ -15,6 +15,7 @@ import {
   Textarea,
   StatCard,
   StatusBadge,
+  Modal,
   LoadingSkeleton,
   ErrorState,
 } from '../../components/shared/index.js';
@@ -396,14 +397,33 @@ export function OverdueToolsPage() {
 }
 
 export function ToolDepositsPage() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [refundRef, setRefundRef] = useState('');
+  const [refundNotes, setRefundNotes] = useState('');
+
   const q = useQuery({ queryKey: ['deposits'], queryFn: () => unwrap(api.get('/deposits')) });
+  const confirmMut = useMutation({
+    mutationFn: ({ id, payload }) => unwrap(api.post(`/deposits/${id}/confirm-refund`, payload)),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['deposits'] });
+      qc.invalidateQueries({ queryKey: ['tool-rentals'] });
+      toast.success('Refund payout confirmed & recorded');
+      setConfirmTarget(null);
+      setRefundRef('');
+      setRefundNotes('');
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+
   if (q.isLoading) return <LoadingSkeleton rows={5} variant="cards" />;
   if (q.error) return <ErrorState message={extractErrorMessage(q.error)} onRetry={q.refetch} />;
   const { items, summary } = q.data;
 
   return (
     <div>
-      <PageHeader title="Security Deposits (Liability Ledger)" subtitle="Refundable deposits are liabilities — strictly excluded from rental revenue." />
+      <PageHeader title="Security Deposits (Liability Ledger)" subtitle="Track whether refundable deposits are held, pending payout, or confirmed refunded to the farmer." />
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard title="Total Collected" value={formatINR(summary.totalCollected)} />
         <StatCard title="Currently Held" value={formatINR(summary.totalHeld)} tone="warning" />
@@ -419,11 +439,61 @@ export function ToolDepositsPage() {
           { key: 'farmer', label: 'Farmer', render: (r) => r.toolRental?.farmerNameSnapshot || r.farmerId },
           { key: 'collected', label: 'Collected', render: (r) => formatINR(r.amountCollected) },
           { key: 'deducted', label: 'Deducted', render: (r) => formatINR(r.amountDeducted) },
-          { key: 'refunded', label: 'Refunded', render: (r) => formatINR(r.amountRefunded) },
+          { key: 'refunded', label: 'Refund Due', render: (r) => formatINR(r.amountRefunded) },
           { key: 'balanceHeld', label: 'Held', render: (r) => formatINR(r.balanceHeld) },
-          { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+          { key: 'status', label: 'Deposit Status', render: (r) => <StatusBadge status={r.status} /> },
+          {
+            key: 'refundStatus',
+            label: 'Refund Paid?',
+            render: (r) => {
+              const rs = r.toolRental?.refundStatus || 'NOT_REQUIRED';
+              if (rs === 'CONFIRMED') {
+                return (
+                  <div>
+                    <StatusBadge status="ACTIVE" label="Paid & Confirmed" />
+                    <div className="text-[11px] text-muted">{formatDateTimeIST(r.toolRental?.refundConfirmedAt)}</div>
+                  </div>
+                );
+              }
+              if (rs === 'PENDING_FINANCE') {
+                return <StatusBadge status="PENDING" label="Pending Payout" />;
+              }
+              return <span className="text-[12px] text-muted">{r.status === 'HELD' ? 'Tool Out' : 'N/A'}</span>;
+            },
+          },
+          {
+            key: 'action',
+            label: '',
+            align: 'right',
+            render: (r) =>
+              r.toolRental?.refundStatus === 'PENDING_FINANCE' ? (
+                <Button size="sm" onClick={() => setConfirmTarget(r)}>
+                  Confirm Refund Paid
+                </Button>
+              ) : null,
+          },
         ]}
       />
+      <Modal open={Boolean(confirmTarget)} onClose={() => setConfirmTarget(null)} title={`Confirm Refund — ${confirmTarget?.depositCode || ''}`} size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            confirmMut.mutate({ id: confirmTarget.id, payload: { refundReference: refundRef || null, notes: refundNotes || null } });
+          }}
+          className="space-y-4"
+        >
+          <p className="text-[13px] text-muted">
+            Confirm that <strong className="text-ink">{formatINR(confirmTarget?.amountRefunded)}</strong> has been refunded to{' '}
+            <strong className="text-ink">{confirmTarget?.toolRental?.farmerNameSnapshot}</strong>.
+          </p>
+          <Input label="UPI / Cash / Bank Reference" value={refundRef} onChange={(e) => setRefundRef(e.target.value)} placeholder="e.g. UPI-REF-12345 or CASH" />
+          <Textarea label="Notes" value={refundNotes} onChange={(e) => setRefundNotes(e.target.value)} />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmTarget(null)}>Cancel</Button>
+            <Button type="submit" loading={confirmMut.isPending}>Mark Refund Paid</Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

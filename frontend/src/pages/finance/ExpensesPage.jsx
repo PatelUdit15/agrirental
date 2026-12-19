@@ -283,9 +283,20 @@ export default function ExpensesPage() {
               value={form.category}
               onChange={(e) => {
                 const cat = e.target.value;
+                const autoUnit =
+                  cat === 'DIESEL'
+                    ? 'L'
+                    : cat === 'SPARE_PARTS'
+                    ? 'PCS'
+                    : cat === 'OPERATOR_WAGES'
+                    ? 'hrs'
+                    : cat === 'MAINTENANCE' || cat === 'REPAIRS'
+                    ? 'job'
+                    : 'unit';
                 setForm({
                   ...form,
                   category: cat,
+                  unitLabel: autoUnit,
                   expenseClass: cat === 'EQUIPMENT_PURCHASE' ? 'CAPITAL' : 'OPERATING',
                 });
               }}
@@ -310,9 +321,46 @@ export default function ExpensesPage() {
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Input label="Amount (₹)" type="number" step="0.01" required value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
-            <Input label="Quantity (Optional)" type="number" step="0.01" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
-            <Input label="Unit Cost (Optional)" type="number" step="0.01" value={form.unitCost} onChange={(e) => setForm({ ...form, unitCost: e.target.value })} />
+            <Input
+              label="Amount (₹)"
+              type="number"
+              step="0.01"
+              required
+              value={form.amount}
+              onChange={(e) => setForm({ ...form, amount: e.target.value })}
+            />
+            <Input
+              label={`Quantity (${form.unitLabel || (form.category === 'DIESEL' ? 'L' : form.category === 'SPARE_PARTS' ? 'PCS' : 'units')})`}
+              type="number"
+              step="0.01"
+              placeholder={form.category === 'DIESEL' ? 'e.g. 25' : form.category === 'SPARE_PARTS' ? 'e.g. 3' : 'e.g. 1'}
+              value={form.quantity}
+              onChange={(e) => {
+                const qty = e.target.value;
+                const uc = Number(form.unitCost || 0);
+                setForm({
+                  ...form,
+                  quantity: qty,
+                  ...(qty && uc ? { amount: String((Number(qty) * uc).toFixed(2)) } : {}),
+                });
+              }}
+            />
+            <Input
+              label={`Unit Cost (₹ / ${form.unitLabel || (form.category === 'DIESEL' ? 'L' : form.category === 'SPARE_PARTS' ? 'PCS' : 'unit')})`}
+              type="number"
+              step="0.01"
+              placeholder={form.category === 'DIESEL' ? 'e.g. 95' : 'Optional'}
+              value={form.unitCost}
+              onChange={(e) => {
+                const uc = e.target.value;
+                const qty = Number(form.quantity || 0);
+                setForm({
+                  ...form,
+                  unitCost: uc,
+                  ...(qty && uc ? { amount: String((qty * Number(uc)).toFixed(2)) } : {}),
+                });
+              }}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

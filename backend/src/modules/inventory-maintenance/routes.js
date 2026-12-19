@@ -275,6 +275,14 @@ router.post(
     sendSuccess(res, data, data.deduplicated ? 'Settlement already processed' : 'Deposit settled');
   })
 );
+router.post(
+  '/deposits/:id/confirm-refund',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.ACCOUNTANT),
+  asyncHandler(async (req, res) => {
+    const data = await toolsService.confirmDepositRefund(req.params.id, req.body || {}, req.user, req);
+    sendSuccess(res, data, 'Deposit refund marked confirmed');
+  })
+);
 
 // Fuel Logs
 router.get(

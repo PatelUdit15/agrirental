@@ -32,6 +32,12 @@ import {
   Truck,
   ShoppingCart,
   FileSpreadsheet,
+  PhoneIncoming,
+  CalendarCheck,
+  ListOrdered,
+  CloudRain,
+  MapPin,
+  PlusCircle,
 } from 'lucide-react';
 
 /**
@@ -169,6 +175,23 @@ export const NAV_GROUPS = [
     ],
   },
   {
+    label: 'Booking Operations',
+    items: [
+      { label: 'Command Center', to: '/booking/dashboard', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Incoming Inquiries', to: '/booking/inquiries', icon: PhoneIncoming, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'New Booking', to: '/booking/new', icon: PlusCircle, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Bulk / Sarpanch', to: '/booking/bulk', icon: Users, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Farmers', to: '/booking/farmers', icon: UserCheck, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Fields & Mapping', to: '/booking/fields', icon: MapPin, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Schedule & Map', to: '/booking/calendar', icon: CalendarCheck, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Weather & 100mm', to: '/booking/weather', icon: CloudRain, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Fuel & Readiness', to: '/booking/readiness', icon: Fuel, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'INVENTORY_MANAGER'] },
+      { label: 'Fair Waiting Queue', to: '/booking/queue', icon: ListOrdered, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Bookings & History', to: '/booking/list', icon: ClipboardList, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+      { label: 'Booking Reports', to: '/booking/reports', icon: FileSpreadsheet, roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'] },
+    ],
+  },
+  {
     label: 'Insights & Comms',
     items: [
       {
@@ -182,6 +205,12 @@ export const NAV_GROUPS = [
         to: '/notifications',
         icon: Bell,
         permissions: ['notifications:read'],
+      },
+      {
+        label: 'Communication Inbox',
+        to: '/booking/communications',
+        icon: PhoneIncoming,
+        roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'],
       },
     ],
   },
@@ -251,6 +280,8 @@ export function getDefaultHomeForUser(user) {
   if (!user) return '/login';
   if (user.role === 'SUPER_ADMIN') return '/admin/dashboard';
   if (user.role === 'ACCOUNTANT') return '/finance/dashboard';
+  if (user.role === 'BOOKING_MANAGER') return '/booking/dashboard';
+  if (user.role === 'FLEET_MANAGER') return '/booking/calendar';
   if (user.role === 'OPERATOR') return '/operator/dashboard';
   if (user.role === 'INVENTORY_MANAGER') return '/inventory/dashboard';
   if (user.role === 'MECHANIC') return '/mechanic/dashboard';

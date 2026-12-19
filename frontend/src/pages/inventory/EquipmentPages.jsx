@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
-import { Plus, Trash2, ArrowLeft, Gauge } from 'lucide-react';
+import { Plus, Trash2, ArrowLeft, Gauge, Pencil } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
 import { formatINR, formatDateIST, formatDateTimeIST, humanizeEnum, extractErrorMessage } from '../../utils/format.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -31,6 +31,10 @@ export function EquipmentListPage() {
   const [category, setCategory] = useState('');
   const [condition, setCondition] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({});
+  const [condTarget, setCondTarget] = useState(null);
+  const [condForm, setCondForm] = useState({ condition: 'ACTIVE', reason: '' });
   const [form, setForm] = useState({
     equipmentCode: '',
     name: '',
@@ -62,6 +66,27 @@ export function EquipmentListPage() {
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Equipment registered successfully');
       setCreateOpen(false);
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+
+  const editMut = useMutation({
+    mutationFn: ({ id, payload }) => unwrap(api.patch(`/equipment/${id}`, payload)),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['equipment'] });
+      toast.success('Equipment updated');
+      setEditTarget(null);
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+
+  const condMut = useMutation({
+    mutationFn: ({ id, payload }) => unwrap(api.patch(`/equipment/${id}/condition`, payload)),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['equipment'] });
+      qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
+      toast.success('Equipment condition updated');
+      setCondTarget(null);
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -141,6 +166,45 @@ export function EquipmentListPage() {
                     '—'
                   ),
               },
+              {
+                key: 'actions',
+                label: 'Actions',
+                align: 'right',
+                render: (r) => (
+                  <div className="flex justify-end gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon={Pencil}
+                      onClick={() => {
+                        setEditTarget(r);
+                        setEditForm({
+                          name: r.name || '',
+                          manufacturer: r.manufacturer || '',
+                          model: r.model || '',
+                          serialOrRegistrationNo: r.serialOrRegistrationNo || '',
+                          maintenanceIntervalHours: r.maintenanceIntervalHours ?? '',
+                          dailyRate: r.dailyRate ?? '',
+                          securityDeposit: r.securityDeposit ?? '',
+                          notes: r.notes || '',
+                        });
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setCondTarget(r);
+                        setCondForm({ condition: r.condition, reason: '' });
+                      }}
+                    >
+                      Status
+                    </Button>
+                  </div>
+                ),
+              },
             ]}
           />
           {meta && <Pagination page={meta.page} totalPages={meta.totalPages} total={meta.total} limit={meta.limit} onPageChange={setPage} />}
@@ -190,6 +254,69 @@ export function EquipmentListPage() {
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
             <Button type="submit" loading={createMut.isPending}>Register Asset</Button>
+          </div>
+        </form>
+      </Modal>
+      <Modal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit Equipment — ${editTarget?.equipmentCode || ''}`} size="lg">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            editMut.mutate({
+              id: editTarget.id,
+              payload: {
+                name: editForm.name,
+                manufacturer: editForm.manufacturer || null,
+                model: editForm.model || null,
+                serialOrRegistrationNo: editForm.serialOrRegistrationNo || null,
+                maintenanceIntervalHours: editForm.maintenanceIntervalHours !== '' ? Number(editForm.maintenanceIntervalHours) : null,
+                dailyRate: editForm.dailyRate !== '' ? Number(editForm.dailyRate) : null,
+                securityDeposit: editForm.securityDeposit !== '' ? Number(editForm.securityDeposit) : null,
+                notes: editForm.notes || null,
+              },
+            });
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input label="Name" required value={editForm.name || ''} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+            <Input label="Manufacturer" value={editForm.manufacturer || ''} onChange={(e) => setEditForm({ ...editForm, manufacturer: e.target.value })} />
+            <Input label="Model" value={editForm.model || ''} onChange={(e) => setEditForm({ ...editForm, model: e.target.value })} />
+            <Input label="Registration / Serial No." value={editForm.serialOrRegistrationNo || ''} onChange={(e) => setEditForm({ ...editForm, serialOrRegistrationNo: e.target.value })} />
+            <Input label="Maintenance Interval (hrs)" type="number" value={editForm.maintenanceIntervalHours ?? ''} onChange={(e) => setEditForm({ ...editForm, maintenanceIntervalHours: e.target.value })} />
+            <Input label="Daily Rate (₹, for tools)" type="number" value={editForm.dailyRate ?? ''} onChange={(e) => setEditForm({ ...editForm, dailyRate: e.target.value })} />
+            <Input label="Security Deposit (₹, for tools)" type="number" value={editForm.securityDeposit ?? ''} onChange={(e) => setEditForm({ ...editForm, securityDeposit: e.target.value })} />
+          </div>
+          <Textarea label="Notes" value={editForm.notes || ''} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setEditTarget(null)}>Cancel</Button>
+            <Button type="submit" loading={editMut.isPending}>Save Changes</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(condTarget)} onClose={() => setCondTarget(null)} title={`Change Condition — ${condTarget?.equipmentCode || ''}`} size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            condMut.mutate({ id: condTarget.id, payload: condForm });
+          }}
+          className="space-y-4"
+        >
+          <Select
+            label="Operational Condition"
+            value={condForm.condition}
+            onChange={(e) => setCondForm({ ...condForm, condition: e.target.value })}
+            options={[
+              { value: 'ACTIVE', label: 'Active (Available if unbooked)' },
+              { value: 'UNDER_MAINTENANCE', label: 'Under Maintenance' },
+              { value: 'BREAKDOWN', label: 'Breakdown' },
+              { value: 'RETIRED', label: 'Retired (Preserves history)' },
+            ]}
+          />
+          <Textarea label="Reason (required)" required value={condForm.reason} onChange={(e) => setCondForm({ ...condForm, reason: e.target.value })} placeholder="Reason for condition change..." />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setCondTarget(null)}>Cancel</Button>
+            <Button type="submit" loading={condMut.isPending}>Update Condition</Button>
           </div>
         </form>
       </Modal>
@@ -322,6 +449,7 @@ export function EquipmentTypesPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
   const [form, setForm] = useState({ code: '', name: '', category: 'HEAVY_MACHINE', defaultIntervalHrs: '250', defaultDailyRate: '', defaultDeposit: '' });
 
   const q = useQuery({ queryKey: ['equipment-types'], queryFn: () => unwrap(api.get('/equipment-types')) });
@@ -331,6 +459,15 @@ export function EquipmentTypesPage() {
       qc.invalidateQueries({ queryKey: ['equipment-types'] });
       toast.success('Equipment type created');
       setOpen(false);
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+  const editMut = useMutation({
+    mutationFn: ({ id, p }) => unwrap(api.patch(`/equipment-types/${id}`, p)),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['equipment-types'] });
+      toast.success('Equipment type updated');
+      setEditTarget(null);
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -355,18 +492,45 @@ export function EquipmentTypesPage() {
           { key: 'defaultDailyRate', label: 'Default Rate', render: (r) => (r.defaultDailyRate ? `${formatINR(r.defaultDailyRate)}/day` : '—') },
           { key: 'defaultDeposit', label: 'Default Deposit', render: (r) => (r.defaultDeposit ? formatINR(r.defaultDeposit) : '—') },
           { key: 'count', label: 'Assets', render: (r) => r._count?.equipment ?? 0 },
+          {
+            key: 'actions',
+            label: '',
+            align: 'right',
+            render: (r) => (
+              <Button
+                variant="outline"
+                size="sm"
+                icon={Pencil}
+                onClick={() => {
+                  setEditTarget(r);
+                  setForm({
+                    code: r.code,
+                    name: r.name,
+                    category: r.category,
+                    defaultIntervalHrs: r.defaultIntervalHrs ?? '',
+                    defaultDailyRate: r.defaultDailyRate ?? '',
+                    defaultDeposit: r.defaultDeposit ?? '',
+                  });
+                }}
+              >
+                Edit
+              </Button>
+            ),
+          },
         ]}
       />
-      <Modal open={open} onClose={() => setOpen(false)} title="New Equipment Type" size="sm">
+      <Modal open={open || Boolean(editTarget)} onClose={() => { setOpen(false); setEditTarget(null); }} title={editTarget ? `Edit Type — ${editTarget.code}` : 'New Equipment Type'} size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            mut.mutate({
+            const payload = {
               ...form,
-              defaultIntervalHrs: form.defaultIntervalHrs ? Number(form.defaultIntervalHrs) : null,
-              defaultDailyRate: form.defaultDailyRate ? Number(form.defaultDailyRate) : null,
-              defaultDeposit: form.defaultDeposit ? Number(form.defaultDeposit) : null,
-            });
+              defaultIntervalHrs: form.defaultIntervalHrs !== '' ? Number(form.defaultIntervalHrs) : null,
+              defaultDailyRate: form.defaultDailyRate !== '' ? Number(form.defaultDailyRate) : null,
+              defaultDeposit: form.defaultDeposit !== '' ? Number(form.defaultDeposit) : null,
+            };
+            if (editTarget) editMut.mutate({ id: editTarget.id, p: payload });
+            else mut.mutate(payload);
           }}
           className="space-y-4"
         >
@@ -421,8 +585,8 @@ export function EquipmentCompatibilityPage() {
   return (
     <div>
       <PageHeader
-        title="Equipment Compatibility"
-        subtitle="Exposed to Udit's scheduling engine to match tractors with compatible attachments."
+        title="Tractor & Attachment Compatibility"
+        subtitle="Defines which attachments fit which tractors (e.g., Tractor + Seed Drill, Tractor + Rotavator) so bookings never pair incompatible machines."
         actions={<Button icon={Plus} onClick={() => setOpen(true)}>Add Rule</Button>}
       />
       <DataTable

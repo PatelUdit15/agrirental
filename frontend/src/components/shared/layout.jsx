@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bell, LogOut, Menu, X, Tractor, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -55,6 +55,7 @@ export function Sidebar({ mobileOpen, onClose }) {
                     <NavLink
                       key={item.to}
                       to={item.to}
+                      end
                       onClick={onClose}
                       className={({ isActive }) =>
                         `flex items-center gap-3 rounded-btn px-3 py-2 text-[14px] font-medium transition-colors ${
@@ -101,6 +102,23 @@ export function Sidebar({ mobileOpen, onClose }) {
 export function Header({ onOpenMobileMenu, onOpenChangePassword }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [nowIst, setNowIst] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = setInterval(() => setNowIst(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const liveClockText = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  }).format(nowIst);
 
   const handleLogout = async () => {
     await logout();
@@ -120,7 +138,9 @@ export function Header({ onOpenMobileMenu, onOpenChangePassword }) {
         </button>
         <div className="hidden sm:block">
           <p className="text-[13px] font-medium text-ink">Dharti Agri Rentals</p>
-          <p className="text-[11px] text-muted">Timezone: Asia/Kolkata (IST)</p>
+          <p className="text-[11px] text-muted">
+            IST Live: <span className="font-medium tabular-nums text-ink">{liveClockText}</span>
+          </p>
         </div>
       </div>
 
