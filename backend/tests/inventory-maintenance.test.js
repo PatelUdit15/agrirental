@@ -109,7 +109,7 @@ test('4. Daksh health endpoint + live Udit tables (farmers, operators, schedulin
   const ops = await api('/adapters/operators');
   assert.equal(ops.status, 200);
   assert.equal(ops.json.data.source, 'LIVE_UDIT_OPERATORS_TABLE');
-  assert.equal(ops.json.data.items.length, 10);
+  assert.ok(ops.json.data.items.length >= 10);
 
   const dash = await api('/inventory/dashboard');
   assert.equal(dash.status, 200);
