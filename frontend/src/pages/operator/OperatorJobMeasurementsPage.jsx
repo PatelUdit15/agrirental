@@ -17,6 +17,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { operatorApi } from '../../modules/operator/operatorApi.js';
 import { OperatorJobNav } from '../../modules/operator/components/OperatorJobNav.jsx';
+import { MediaPreview } from '../../modules/operator/components/MediaPreview.jsx';
 import { extractErrorMessage, formatDateTimeIST, formatINRPrecise } from '../../utils/format.js';
 
 export default function OperatorJobMeasurementsPage() {
@@ -136,6 +137,15 @@ export default function OperatorJobMeasurementsPage() {
     });
   };
 
+  const approveHoursMut = useMutation({
+    mutationFn: (payload) => operatorApi.approveWorkHours(id, payload),
+    onSuccess: () => {
+      toast.success('Operator payable hours approved for payroll');
+      queryClient.invalidateQueries({ queryKey: ['operator'] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
   const handleSaveArea = (e) => {
     e.preventDefault();
     areaMut.mutate({
@@ -154,29 +164,32 @@ export default function OperatorJobMeasurementsPage() {
 
       <OperatorJobNav jobId={job.id} />
 
-      {/* Working-Hour Breakdown Summary */}
+      {/* 3 Independent Working-Hour Metrics Summary */}
       {hours && (
-        <div className="rounded-card border border-primary/25 bg-card p-card">
-          <h3 className="text-[15px] font-semibold text-ink">Working-Hour & Charge Calculation</h3>
-          <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-[13px]">
+        <div className="rounded-card border border-primary/25 bg-card p-card space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[15px] font-semibold text-ink">Independent Hour &amp; Charge Breakdown</h3>
+            <StatusBadge status={hours.approvalStatus} />
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-[13px]">
             <div className="rounded-btn bg-app-bg p-2.5">
-              <p className="text-muted text-[11px]">Engine Hours</p>
+              <p className="text-muted text-[11px]">Engine Hours (Rohit)</p>
               <p className="font-semibold text-ink">{hours.engineHours} hrs</p>
-            </div>
-            <div className="rounded-btn bg-app-bg p-2.5">
-              <p className="text-muted text-[11px]">Elapsed Time</p>
-              <p className="font-semibold text-ink">{hours.elapsedWorkingHours} hrs</p>
             </div>
             <div className="rounded-btn bg-app-bg p-2.5">
               <p className="text-muted text-[11px]">Non-Billable Downtime</p>
               <p className="font-semibold text-ink">{hours.approvedNonBillableDowntimeHrs} hrs</p>
             </div>
             <div className="rounded-btn bg-secondary/40 p-2.5">
-              <p className="text-muted text-[11px]">Approved Billable</p>
+              <p className="text-muted text-[11px]">Billable Hours (Daksh)</p>
               <p className="font-semibold text-primary">{hours.approvedBillableHours} hrs</p>
             </div>
+            <div className="rounded-btn bg-app-bg p-2.5">
+              <p className="text-muted text-[11px]">Proposed Payable</p>
+              <p className="font-semibold text-ink">{hours.proposedPayableHours ?? hours.approvedBillableHours} hrs</p>
+            </div>
             <div className="rounded-btn bg-secondary/40 p-2.5">
-              <p className="text-muted text-[11px]">Operator Payable</p>
+              <p className="text-muted text-[11px]">Approved Payable (Payroll)</p>
               <p className="font-semibold text-primary">{hours.approvedPayableHours} hrs</p>
             </div>
             <div className="rounded-btn bg-secondary/40 p-2.5">
@@ -184,6 +197,24 @@ export default function OperatorJobMeasurementsPage() {
               <p className="font-semibold text-ink">{formatINRPrecise(hours.expectedChargeAmount)}</p>
             </div>
           </div>
+          {canReview && hours.approvalStatus !== 'APPROVED' && (
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                variant="primary"
+                className="min-h-[40px]"
+                loading={approveHoursMut.isPending}
+                onClick={() =>
+                  approveHoursMut.mutate({
+                    approvedPayableHours: Number(hours.proposedPayableHours || hours.approvedBillableHours || 0),
+                    notes: 'Manager approved payable hours for payroll',
+                  })
+                }
+              >
+                Approve Payable Hours ({hours.proposedPayableHours ?? hours.approvedBillableHours} hrs)
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -412,12 +443,26 @@ export default function OperatorJobMeasurementsPage() {
 
         {(job.photos || []).length > 0 && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {job.photos.map((p) => (
-              <div key={p.id} className="rounded-btn border border-border bg-app-bg p-3 text-[12px]">
-                <p className="font-semibold text-ink truncate">{p.fileName}</p>
-                <p className="text-muted">{p.category} · {formatDateTimeIST(p.uploadedAt)}</p>
-              </div>
-            ))}
+            {job.photos.map((p) => {
+              const isCloud = p.fileUrl?.startsWith('http');
+              return (
+                <div key={p.id} className="rounded-btn border border-border bg-app-bg p-2.5 text-[12px] space-y-2">
+                  <MediaPreview
+                    url={p.fileUrl}
+                    fileName={p.fileName}
+                    mimeType={p.mimeType}
+                    className="h-36 w-full object-cover"
+                  />
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-semibold text-ink truncate">{p.fileName}{p.isLockedAfterVerification ? ' 🔒' : ''}</p>
+                      <StatusBadge status={isCloud ? 'LIVE' : 'SIMULATED'} label={isCloud ? 'Cloud' : 'Local'} />
+                    </div>
+                    <p className="text-muted">{p.category} · {formatDateTimeIST(p.uploadedAt)}</p>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

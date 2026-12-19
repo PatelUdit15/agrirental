@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+
 /**
  * Generates unique human-readable business reference codes e.g. INV-2026-4F91A2.
- * Uses crypto randomness + year to avoid race-condition sequence collisions.
+ * Uses IST year (Asia/Kolkata) + crypto randomness to avoid sequence collisions.
  */
 export function generateBusinessCode(prefix, date = new Date()) {
-  const year = date.getUTCFullYear();
+  const istDate = new Date(date.getTime() + IST_OFFSET_MS);
+  const year = istDate.getUTCFullYear();
   const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `${prefix}-${year}-${suffix}`;
 }

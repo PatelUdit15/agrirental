@@ -106,18 +106,41 @@ export async function createSchedulingBlock({ equipmentId, equipmentLabel, start
     });
     const affectedBookingCount = overlap.conflictingBookings.filter((b) => b.allocation_type === 'BOOKING').length;
 
-    // Only insert block if no conflicting ACTIVE allocation prevents exclusion constraint
-    if (affectedBookingCount === 0) {
+    let blockStart = effectiveStart;
+    if (overlap.conflictingBookings.length > 0) {
+      // Respect the GiST exclusion constraint while still blocking future slots after overlapping bookings end.
+      const maxOverlapEndMs = Math.max(
+        ...overlap.conflictingBookings.map((b) => new Date(b.end_time).getTime())
+      );
+      blockStart = new Date(Math.max(effectiveStart.getTime(), maxOverlapEndMs));
+    }
+
+    if (blockStart < effectiveEnd) {
       await pool.query(
         `INSERT INTO resource_allocations (
           id, resource_type, resource_id, resource_label, allocation_type,
           reference_id, start_time, end_time, status, notes, updated_at
         ) VALUES ($1::uuid, 'EQUIPMENT', $2::uuid, $3, $4::"AllocationType", $5, $6::timestamptz, $7::timestamptz, 'ACTIVE', $8, NOW())`,
-        [crypto.randomUUID(), equipmentId, equipmentLabel || referenceCode || null, allocationType, blockRef, effectiveStart.toISOString(), effectiveEnd.toISOString(), reason]
+        [
+          crypto.randomUUID(),
+          equipmentId,
+          equipmentLabel || referenceCode || null,
+          allocationType,
+          blockRef,
+          blockStart.toISOString(),
+          effectiveEnd.toISOString(),
+          affectedBookingCount > 0 ? `${reason} (delayed start after ${affectedBookingCount} active booking(s))` : reason,
+        ]
       );
     }
 
-    return { blockRef, affectedBookingCount, isSimulated: false };
+    return {
+      blockRef,
+      affectedBookingCount,
+      blockStart: blockStart < effectiveEnd ? blockStart.toISOString() : null,
+      blockEnd: blockStart < effectiveEnd ? effectiveEnd.toISOString() : null,
+      isSimulated: false,
+    };
   } catch (err) {
     console.warn('[schedulingAdapter] Could not write live scheduling block:', err.message);
     return { blockRef, affectedBookingCount: 0, isSimulated: true };

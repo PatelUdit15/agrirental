@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Receipt, Landmark, Ban } from 'lucide-react';
+import { Plus, Receipt, Landmark, Ban, CheckCircle2, XCircle } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import {
@@ -19,16 +19,36 @@ import {
   ConfirmDialog,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINR, todayIstIso } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINR, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
+
+const getInitialExpenseForm = () => ({
+  category: 'DIESEL',
+  expenseClass: 'OPERATING',
+  amount: '',
+  quantity: '',
+  unitLabel: 'L',
+  unitCost: '',
+  equipmentCodeSnapshot: '',
+  equipmentNameSnapshot: '',
+  vendorName: '',
+  billNumber: '',
+  expenseDate: todayIstIso(),
+  sourceModule: 'MANUAL',
+  sourceRecordId: '',
+  description: '',
+});
 
 const CATEGORIES = [
   'DIESEL',
+  'LUBRICANTS',
   'MAINTENANCE',
   'REPAIRS',
   'SPARE_PARTS',
   'OPERATOR_WAGES',
   'TRANSPORTATION',
+  'INSURANCE',
   'LOAN_INTEREST',
+  'ADMINISTRATIVE',
   'OTHER_OPERATIONAL',
   'EQUIPMENT_PURCHASE',
 ];
@@ -43,23 +63,25 @@ export default function ExpensesPage() {
   const [open, setOpen] = useState(false);
   const [voidTarget, setVoidTarget] = useState(null);
   const [voidReason, setVoidReason] = useState('');
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
 
-  const [form, setForm] = useState({
-    category: 'DIESEL',
-    expenseClass: 'OPERATING',
-    amount: '',
-    quantity: '',
-    unitLabel: 'L',
-    unitCost: '',
-    equipmentCodeSnapshot: '',
-    equipmentNameSnapshot: '',
-    vendorName: '',
-    billNumber: '',
-    expenseDate: todayIstIso(),
-    sourceModule: 'MANUAL',
-    sourceRecordId: '',
-    description: '',
-  });
+  const [form, setForm] = useState(getInitialExpenseForm);
+
+  const closeExpenseModal = () => {
+    setOpen(false);
+    setForm(getInitialExpenseForm());
+  };
+
+  const invalidateExpenseAnalytics = () => {
+    qc.invalidateQueries({ queryKey: ['expenses'] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+    qc.invalidateQueries({ queryKey: ['owner-summary'] });
+    qc.invalidateQueries({ queryKey: ['equipment-performance'] });
+    qc.invalidateQueries({ queryKey: ['seasonal-comparison'] });
+    qc.invalidateQueries({ queryKey: ['reconciliation'] });
+  };
 
   const query = useQuery({
     queryKey: ['expenses', page, search, category, expenseClass],
@@ -86,9 +108,8 @@ export default function ExpensesPage() {
     mutationFn: (fuelLogId) => unwrap(api.post(`/finance/expenses/sync-fuel/${encodeURIComponent(fuelLogId)}`)),
     onSuccess: (exp) => {
       toast.success(`Fuel log synced as ${exp.expenseNumber}`);
-      qc.invalidateQueries({ queryKey: ['expenses'] });
+      invalidateExpenseAnalytics();
       qc.invalidateQueries({ queryKey: ['unposted-upstream-expenses'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -99,9 +120,8 @@ export default function ExpensesPage() {
     mutationFn: (payload) => unwrap(api.post('/finance/expenses', payload)),
     onSuccess: () => {
       toast.success('Expense recorded');
-      setOpen(false);
-      qc.invalidateQueries({ queryKey: ['expenses'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      closeExpenseModal();
+      invalidateExpenseAnalytics();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -112,8 +132,27 @@ export default function ExpensesPage() {
       toast.success('Expense voided with ledger reversal');
       setVoidTarget(null);
       setVoidReason('');
-      qc.invalidateQueries({ queryKey: ['expenses'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      invalidateExpenseAnalytics();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const approveMut = useMutation({
+    mutationFn: (id) => unwrap(api.post(`/finance/expenses/${id}/approve`)),
+    onSuccess: () => {
+      toast.success('Expense approved');
+      invalidateExpenseAnalytics();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const rejectMut = useMutation({
+    mutationFn: ({ id, reason }) => unwrap(api.post(`/finance/expenses/${id}/reject`, { reason })),
+    onSuccess: () => {
+      toast.success('Expense rejected and reversed from ledger');
+      setRejectTarget(null);
+      setRejectReason('');
+      invalidateExpenseAnalytics();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -149,7 +188,17 @@ export default function ExpensesPage() {
         />
       </div>
 
-      {unpostedFuel.length > 0 && (
+      {upstreamQuery.isError && (
+        <div className="mb-5">
+          <ErrorState
+            title="Could not load unposted upstream fuel logs"
+            message={extractErrorMessage(upstreamQuery.error)}
+            onRetry={() => upstreamQuery.refetch()}
+          />
+        </div>
+      )}
+
+      {!upstreamQuery.isError && unpostedFuel.length > 0 && (
         <div className="mb-5">
           <h2 className="mb-2 text-[14px] font-semibold text-ink">
             Unposted Fuel Logs from Rohit Module ({unpostedFuel.length})
@@ -224,14 +273,33 @@ export default function ExpensesPage() {
               { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
               {
                 key: 'actions',
-                label: '',
+                label: 'Actions',
                 align: 'right',
-                render: (r) =>
-                  r.status !== 'VOIDED' ? (
-                    <Button variant="ghost" size="sm" icon={Ban} onClick={() => { setVoidTarget(r); setVoidReason(''); }}>
-                      Void
-                    </Button>
-                  ) : null,
+                render: (r) => (
+                  <div className="inline-flex items-center gap-1">
+                    {r.status === 'RECORDED' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={CheckCircle2}
+                        loading={approveMut.isPending && approveMut.variables === r.id}
+                        onClick={() => approveMut.mutate(r.id)}
+                      >
+                        Approve
+                      </Button>
+                    )}
+                    {(r.status === 'RECORDED' || r.status === 'APPROVED') && (
+                      <Button variant="ghost" size="sm" icon={XCircle} onClick={() => { setRejectTarget(r); setRejectReason(''); }}>
+                        Reject
+                      </Button>
+                    )}
+                    {r.status !== 'VOIDED' && (
+                      <Button variant="ghost" size="sm" icon={Ban} onClick={() => { setVoidTarget(r); setVoidReason(''); }}>
+                        Void
+                      </Button>
+                    )}
+                  </div>
+                ),
               },
             ]}
           />
@@ -247,28 +315,33 @@ export default function ExpensesPage() {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={closeExpenseModal}
         title="Record / Ingest Expense"
         description="Duplicate (sourceModule + sourceRecordId) pairs are blocked automatically with HTTP 409."
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeExpenseModal} disabled={createMut.isPending}>Cancel</Button>
             <Button
               loading={createMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const expenseDateIso = safeIsoFromDateInput(form.expenseDate);
+                if (!expenseDateIso) {
+                  toast.error('Please select a valid expense date');
+                  return;
+                }
                 createMut.mutate({
                   ...form,
                   amount: Number(form.amount),
                   quantity: form.quantity ? Number(form.quantity) : null,
                   unitCost: form.unitCost ? Number(form.unitCost) : null,
-                  expenseDate: new Date(form.expenseDate).toISOString(),
+                  expenseDate: expenseDateIso,
                   sourceRecordId: form.sourceRecordId || null,
                   equipmentCodeSnapshot: form.equipmentCodeSnapshot || null,
                   equipmentNameSnapshot: form.equipmentNameSnapshot || null,
                   expenseClass: form.category === 'EQUIPMENT_PURCHASE' ? 'CAPITAL' : form.expenseClass,
-                })
-              }
+                });
+              }}
             >
               Save Expense
             </Button>
@@ -385,7 +458,7 @@ export default function ExpensesPage() {
 
       <ConfirmDialog
         open={Boolean(voidTarget)}
-        onClose={() => setVoidTarget(null)}
+        onClose={() => { setVoidTarget(null); setVoidReason(''); }}
         title={`Void Expense ${voidTarget?.expenseNumber || ''}`}
         message="This marks the expense as voided and posts an offsetting ledger credit."
         confirmLabel="Void Expense"
@@ -393,6 +466,18 @@ export default function ExpensesPage() {
         onConfirm={() => voidMut.mutate({ id: voidTarget.id, reason: voidReason })}
       >
         <Textarea label="Reason" required value={voidReason} onChange={(e) => setVoidReason(e.target.value)} />
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(rejectTarget)}
+        onClose={() => { setRejectTarget(null); setRejectReason(''); }}
+        title={`Reject Expense ${rejectTarget?.expenseNumber || ''}`}
+        message="This marks the expense as rejected, excludes it from operating surplus, and reverses its ledger entry."
+        confirmLabel="Reject Expense"
+        loading={rejectMut.isPending}
+        onConfirm={() => rejectMut.mutate({ id: rejectTarget.id, reason: rejectReason })}
+      >
+        <Textarea label="Rejection Reason" required value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
       </ConfirmDialog>
     </div>
   );

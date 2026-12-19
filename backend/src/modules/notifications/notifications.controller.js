@@ -3,7 +3,7 @@ import { asyncHandler } from '../../shared/codeGen.js';
 import * as svc from './notifications.service.js';
 
 export const getNotifications = asyncHandler(async (req, res) => {
-  const result = await svc.listNotifications(req.query);
+  const result = await svc.listNotifications(req.query, req.user);
   return sendSuccess(res, result, 'Notifications fetched');
 });
 
@@ -25,20 +25,25 @@ export const triggerNotification = asyncHandler(async (req, res) => {
       : ntf.status === 'SIMULATED'
       ? 'Notification recorded via SIMULATED adapter (no live SMS/WhatsApp provider configured)'
       : 'Notification sent successfully';
-  return sendSuccess(res, ntf, note, 201);
+  return sendSuccess(res, ntf, note, ntf.status === 'FAILED' ? 202 : 201);
 });
 
 export const markRead = asyncHandler(async (req, res) => {
-  const ntf = await svc.markNotificationRead(req.params.id);
+  const ntf = await svc.markNotificationRead(req.params.id, req.user);
   return sendSuccess(res, ntf, 'Notification marked as read');
 });
 
-export const markAllRead = asyncHandler(async (_req, res) => {
-  const result = await svc.markAllNotificationsRead();
+export const markAllRead = asyncHandler(async (req, res) => {
+  const result = await svc.markAllNotificationsRead(req.user);
   return sendSuccess(res, result, 'All notifications marked as read');
 });
 
 export const retry = asyncHandler(async (req, res) => {
-  const ntf = await svc.retryNotification(req.params.id);
-  return sendSuccess(res, ntf, `Notification retried (status: ${ntf.status})`);
+  const ntf = await svc.retryNotification(req.params.id, req);
+  return sendSuccess(
+    res,
+    ntf,
+    `Notification retried (status: ${ntf.status})`,
+    ntf.status === 'FAILED' ? 202 : 200
+  );
 });

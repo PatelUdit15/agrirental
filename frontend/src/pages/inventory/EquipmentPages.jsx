@@ -23,6 +23,23 @@ import {
 
 const fmtHrs = (v) => (v == null ? '—' : `${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })} hrs`);
 
+const INITIAL_EQUIPMENT_FORM = {
+  equipmentCode: '',
+  name: '',
+  category: 'HEAVY_MACHINE',
+  equipmentTypeId: '',
+  manufacturer: '',
+  model: '',
+  serialOrRegistrationNo: '',
+  currentEngineHours: '0',
+  maintenanceIntervalHours: '250',
+  notes: '',
+};
+
+const INITIAL_METER_FORM = { newHours: '', source: 'MANUAL_READING', isCorrection: false, reason: '' };
+const INITIAL_TYPE_FORM = { code: '', name: '', category: 'HEAVY_MACHINE', defaultIntervalHrs: '250', defaultDailyRate: '', defaultDeposit: '' };
+const INITIAL_COMPAT_FORM = { primaryTypeId: '', attachmentTypeId: '', notes: '' };
+
 export function EquipmentListPage() {
   const qc = useQueryClient();
   const toast = useToast();
@@ -35,18 +52,12 @@ export function EquipmentListPage() {
   const [editForm, setEditForm] = useState({});
   const [condTarget, setCondTarget] = useState(null);
   const [condForm, setCondForm] = useState({ condition: 'ACTIVE', reason: '' });
-  const [form, setForm] = useState({
-    equipmentCode: '',
-    name: '',
-    category: 'HEAVY_MACHINE',
-    equipmentTypeId: '',
-    manufacturer: '',
-    model: '',
-    serialOrRegistrationNo: '',
-    currentEngineHours: '0',
-    maintenanceIntervalHours: '250',
-    notes: '',
-  });
+  const [form, setForm] = useState({ ...INITIAL_EQUIPMENT_FORM });
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setForm({ ...INITIAL_EQUIPMENT_FORM });
+  };
 
   const typesQ = useQuery({ queryKey: ['equipment-types'], queryFn: () => unwrap(api.get('/equipment-types')) });
   const listQ = useQuery({
@@ -65,7 +76,7 @@ export function EquipmentListPage() {
       qc.invalidateQueries({ queryKey: ['equipment'] });
       qc.invalidateQueries({ queryKey: ['inventory-dashboard'] });
       toast.success('Equipment registered successfully');
-      setCreateOpen(false);
+      closeCreateModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -211,7 +222,7 @@ export function EquipmentListPage() {
         </>
       )}
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Register Physical Equipment" size="lg">
+      <Modal open={createOpen} onClose={closeCreateModal} title="Register Physical Equipment" size="lg">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -252,7 +263,7 @@ export function EquipmentListPage() {
           </div>
           <Textarea label="Notes" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeCreateModal} disabled={createMut.isPending}>Cancel</Button>
             <Button type="submit" loading={createMut.isPending}>Register Asset</Button>
           </div>
         </form>
@@ -329,7 +340,12 @@ export function EquipmentDetailPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [meterOpen, setMeterOpen] = useState(false);
-  const [meterForm, setMeterForm] = useState({ newHours: '', source: 'MANUAL_READING', isCorrection: false, reason: '' });
+  const [meterForm, setMeterForm] = useState({ ...INITIAL_METER_FORM });
+
+  const closeMeterModal = () => {
+    setMeterOpen(false);
+    setMeterForm({ ...INITIAL_METER_FORM });
+  };
 
   const q = useQuery({ queryKey: ['equipment', id], queryFn: () => unwrap(api.get(`/equipment/${id}`)) });
 
@@ -338,7 +354,7 @@ export function EquipmentDetailPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['equipment', id] });
       toast.success('Engine meter reading updated');
-      setMeterOpen(false);
+      closeMeterModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -414,7 +430,7 @@ export function EquipmentDetailPage() {
         </div>
       </div>
 
-      <Modal open={meterOpen} onClose={() => setMeterOpen(false)} title="Record Engine Meter Reading" size="sm">
+      <Modal open={meterOpen} onClose={closeMeterModal} title="Record Engine Meter Reading" size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -436,7 +452,7 @@ export function EquipmentDetailPage() {
           />
           <Textarea label="Reason / Notes" value={meterForm.reason} onChange={(e) => setMeterForm({ ...meterForm, reason: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setMeterOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeMeterModal} disabled={meterMut.isPending}>Cancel</Button>
             <Button type="submit" loading={meterMut.isPending}>Save Reading</Button>
           </div>
         </form>
@@ -450,7 +466,13 @@ export function EquipmentTypesPage() {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
-  const [form, setForm] = useState({ code: '', name: '', category: 'HEAVY_MACHINE', defaultIntervalHrs: '250', defaultDailyRate: '', defaultDeposit: '' });
+  const [form, setForm] = useState({ ...INITIAL_TYPE_FORM });
+
+  const closeTypeModal = () => {
+    setOpen(false);
+    setEditTarget(null);
+    setForm({ ...INITIAL_TYPE_FORM });
+  };
 
   const q = useQuery({ queryKey: ['equipment-types'], queryFn: () => unwrap(api.get('/equipment-types')) });
   const mut = useMutation({
@@ -458,7 +480,7 @@ export function EquipmentTypesPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['equipment-types'] });
       toast.success('Equipment type created');
-      setOpen(false);
+      closeTypeModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -519,7 +541,7 @@ export function EquipmentTypesPage() {
           },
         ]}
       />
-      <Modal open={open || Boolean(editTarget)} onClose={() => { setOpen(false); setEditTarget(null); }} title={editTarget ? `Edit Type — ${editTarget.code}` : 'New Equipment Type'} size="sm">
+      <Modal open={open || Boolean(editTarget)} onClose={closeTypeModal} title={editTarget ? `Edit Type — ${editTarget.code}` : 'New Equipment Type'} size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -543,7 +565,7 @@ export function EquipmentTypesPage() {
             <Input label="Security Deposit (₹)" type="number" value={form.defaultDeposit} onChange={(e) => setForm({ ...form, defaultDeposit: e.target.value })} />
           </div>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeTypeModal} disabled={mut.isPending}>Cancel</Button>
             <Button type="submit" loading={mut.isPending}>Create</Button>
           </div>
         </form>
@@ -556,7 +578,12 @@ export function EquipmentCompatibilityPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ primaryTypeId: '', attachmentTypeId: '', notes: '' });
+  const [form, setForm] = useState({ ...INITIAL_COMPAT_FORM });
+
+  const closeCompatModal = () => {
+    setOpen(false);
+    setForm({ ...INITIAL_COMPAT_FORM });
+  };
 
   const q = useQuery({ queryKey: ['equipment-compatibility'], queryFn: () => unwrap(api.get('/equipment-compatibility')) });
   const typesQ = useQuery({ queryKey: ['equipment-types'], queryFn: () => unwrap(api.get('/equipment-types')) });
@@ -566,7 +593,7 @@ export function EquipmentCompatibilityPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['equipment-compatibility'] });
       toast.success('Compatibility rule added');
-      setOpen(false);
+      closeCompatModal();
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
   });
@@ -608,7 +635,7 @@ export function EquipmentCompatibilityPage() {
           },
         ]}
       />
-      <Modal open={open} onClose={() => setOpen(false)} title="Add Compatibility Rule" size="sm">
+      <Modal open={open} onClose={closeCompatModal} title="Add Compatibility Rule" size="sm">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -620,7 +647,7 @@ export function EquipmentCompatibilityPage() {
           <Select label="Attachment Type" required placeholder="Select..." value={form.attachmentTypeId} onChange={(e) => setForm({ ...form, attachmentTypeId: e.target.value })} options={types.filter((t) => t.category === 'ATTACHMENT').map((t) => ({ value: t.id, label: t.name }))} />
           <Textarea label="Notes" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeCompatModal} disabled={addMut.isPending}>Cancel</Button>
             <Button type="submit" loading={addMut.isPending}>Save Rule</Button>
           </div>
         </form>

@@ -16,9 +16,17 @@ const reminderSchema = z.object({
   language: z.enum(['hi', 'en']).optional().default('hi'),
 });
 
+const listKhataQuerySchema = z
+  .object({
+    onlyOutstanding: z.enum(['true', 'false']).optional(),
+    onlyOverdue: z.enum(['true', 'false']).optional(),
+  })
+  .passthrough();
+
 router.get(
   '/khata',
   requirePermissions('finance:khata:read'),
+  validate({ query: listKhataQuerySchema }),
   asyncHandler(async (req, res) => {
     const data = await svc.listFarmerKhata(req.query);
     return sendSuccess(res, data, 'Digital Khata summary loaded');
@@ -36,7 +44,7 @@ router.get(
 
 router.post(
   '/khata/:farmerId/remind',
-  requirePermissions('notifications:send'),
+  requirePermissions('finance:khata:read', 'notifications:send'),
   validate({ body: reminderSchema }),
   asyncHandler(async (req, res) => {
     const ntf = await svc.sendPaymentReminder({
@@ -63,6 +71,15 @@ router.get(
   asyncHandler(async (_req, res) => {
     const data = await svc.getReceivablesByVillage();
     return sendSuccess(res, data, 'Village-wise receivables loaded');
+  })
+);
+
+router.post(
+  '/khata/reminders/run-scheduled',
+  requirePermissions('finance:khata:read', 'notifications:send'),
+  asyncHandler(async (req, res) => {
+    const result = await svc.runScheduledPaymentReminders({ req });
+    return sendSuccess(res, result, `Scheduled payment reminders processed (${result.sentCount} sent, ${result.skippedCount} skipped)`);
   })
 );
 

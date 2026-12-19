@@ -38,7 +38,7 @@ export function DataTable({
           <tbody className="divide-y divide-border bg-card">
             {data.map((row, idx) => (
               <tr
-                key={typeof rowKey === 'function' ? rowKey(row) : row[rowKey] ?? idx}
+                key={typeof rowKey === 'function' ? rowKey(row, idx) : row[rowKey] ?? idx}
                 onClick={() => onRowClick?.(row)}
                 className={`transition-colors ${onRowClick ? 'cursor-pointer hover:bg-app-bg/70' : 'hover:bg-app-bg/40'}`}
               >
@@ -142,19 +142,21 @@ export function StatCard({ title, value, subtitle, badge, icon: Icon, tone = 'de
   );
 }
 
-// 23. DateRangePicker (supports Today / This Week / This Month / This Season / Custom)
+// 23. DateRangePicker (supports Today / Yesterday / This Week / This Month / This Season / This Year / Custom)
 const PRESETS = [
   { id: 'today', label: 'Today' },
+  { id: 'yesterday', label: 'Yesterday' },
   { id: 'week', label: 'This Week' },
   { id: 'month', label: 'This Month' },
   { id: 'season', label: 'This Season' },
+  { id: 'year', label: 'This Year' },
   { id: 'custom', label: 'Custom' },
 ];
 
 export function DateRangePicker({ period = 'season', startDate = '', endDate = '', onChange }) {
   return (
     <div className="flex flex-wrap items-center gap-2 no-print">
-      <div className="inline-flex rounded-btn border border-border bg-card p-0.5">
+      <div className="inline-flex flex-wrap rounded-btn border border-border bg-card p-0.5">
         {PRESETS.map((p) => (
           <button
             key={p.id}

@@ -168,8 +168,21 @@ async function createEquipment(data, user, req) {
   const eqType = await prisma.equipmentType.findUnique({ where: { id: data.equipmentTypeId } });
   if (!eqType) throw errors.notFound('Equipment type not found');
 
+  if (data.category !== eqType.category) {
+    throw errors.unprocessable(
+      `Equipment category (${data.category}) must match equipment type category (${eqType.category}).`,
+      'EQUIPMENT_CATEGORY_MISMATCH'
+    );
+  }
+
   const initialHours = data.initialEngineHours ?? data.currentEngineHours ?? 0;
   const currentHours = data.currentEngineHours ?? initialHours;
+  if (toDecimal(currentHours).lt(toDecimal(initialHours))) {
+    throw errors.unprocessable(
+      `Current engine hours (${currentHours}) cannot be less than initial engine hours (${initialHours}).`,
+      'INVALID_INITIAL_HOURS'
+    );
+  }
 
   const created = await prisma.$transaction(async (tx) => {
     const eq = await tx.equipment.create({
@@ -237,10 +250,14 @@ async function updateEquipment(id, data, user, req) {
   const existing = await prisma.equipment.findUnique({ where: { id } });
   if (!existing) throw errors.notFound('Equipment not found');
 
-  // Engine hours & condition must go through their dedicated audited endpoints
+  // Engine hours, condition, initial/last service hours, category & type must go through dedicated workflows
   const updateData = { ...data };
   delete updateData.currentEngineHours;
   delete updateData.condition;
+  delete updateData.initialEngineHours;
+  delete updateData.lastServiceEngineHours;
+  delete updateData.category;
+  delete updateData.equipmentTypeId;
   if (updateData.purchaseDate) updateData.purchaseDate = new Date(updateData.purchaseDate);
 
   const updated = await prisma.equipment.update({
@@ -266,27 +283,45 @@ async function updateEquipmentCondition(id, { condition, reason }, user, req) {
   const existing = await prisma.equipment.findUnique({ where: { id } });
   if (!existing) throw errors.notFound('Equipment not found');
 
-  // Prevent releasing equipment from BREAKDOWN/UNDER_MAINTENANCE while an unclosed repair exists
+  // Guard RETIRED -> ACTIVE reactivation strictly to SUPER_ADMIN
+  if (existing.condition === 'RETIRED' && condition === 'ACTIVE' && user?.role !== 'SUPER_ADMIN') {
+    throw errors.forbidden(
+      'Only SUPER_ADMIN can reactivate a RETIRED equipment asset.',
+      'RETIRED_REACTIVATION_FORBIDDEN'
+    );
+  }
+
+  // Prevent releasing equipment from BREAKDOWN/UNDER_MAINTENANCE while an unclosed repair (including REPAIRED) or IN_PROGRESS maintenance exists
   if (condition === 'ACTIVE' && ['BREAKDOWN', 'UNDER_MAINTENANCE'].includes(existing.condition)) {
     const openRepair = await prisma.repairTask.findFirst({
       where: {
         equipmentId: id,
-        status: { notIn: ['REPAIRED', 'CLOSED'] },
+        status: { not: 'CLOSED' },
       },
     });
     if (openRepair) {
-      throw errors.unprocessable(`Cannot mark ${existing.equipmentCode} ACTIVE while repair ${openRepair.repairCode} is ${openRepair.status}. Complete and safety-approve the repair first.`
+      throw errors.unprocessable(
+        `Cannot mark ${existing.equipmentCode} ACTIVE while repair ${openRepair.repairCode} is ${openRepair.status}. Complete and safety-approve the repair first.`
+      );
+    }
+    const activeMaintenance = await prisma.maintenanceRecord.findFirst({
+      where: { equipmentId: id, status: 'IN_PROGRESS' },
+    });
+    if (activeMaintenance) {
+      throw errors.unprocessable(
+        `Cannot mark ${existing.equipmentCode} ACTIVE while maintenance ${activeMaintenance.maintenanceCode} is IN_PROGRESS.`
       );
     }
   }
 
-  // Prevent retiring or taking active rented tool offline silently
+  // Prevent taking a checked-out portable tool offline silently
   if (existing.category === 'PORTABLE_TOOL' && condition !== 'ACTIVE') {
     const activeRental = await prisma.toolRental.findFirst({
       where: { equipmentId: id, status: { in: ['CHECKED_OUT', 'OVERDUE'] } },
     });
-    if (activeRental && condition === 'RETIRED') {
-      throw errors.conflict(`Cannot retire tool while checked out under ${activeRental.rentalCode}.`
+    if (activeRental) {
+      throw errors.conflict(
+        `Cannot change tool condition to ${condition} while checked out under ${activeRental.rentalCode}.`
       );
     }
   }
@@ -302,9 +337,22 @@ async function updateEquipmentCondition(id, { condition, reason }, user, req) {
       startTime: new Date().toISOString(),
       reason: `${condition}: ${reason}`,
       referenceCode: existing.equipmentCode,
+      type: condition === 'BREAKDOWN' ? 'BREAKDOWN' : 'MAINTENANCE',
     });
   } else {
+    const lastBlock =
+      (await prisma.maintenanceRecord.findFirst({
+        where: { equipmentId: id, schedulingBlockRef: { not: null } },
+        orderBy: { updatedAt: 'desc' },
+        select: { schedulingBlockRef: true },
+      })) ||
+      (await prisma.breakdownReport.findFirst({
+        where: { equipmentId: id, schedulingBlockRef: { not: null } },
+        orderBy: { updatedAt: 'desc' },
+        select: { schedulingBlockRef: true },
+      }));
     await schedulingAdapter.releaseSchedulingBlock({
+      blockRef: lastBlock?.schedulingBlockRef || null,
       equipmentId: id,
       reason,
     });
@@ -370,19 +418,20 @@ async function recordMeterReading(equipmentId, payload, user, req) {
     payload.idempotencyKey ||
     (payload.sourceJobId ? `job-meter:${payload.sourceJobId}:${equipmentId}` : generateIdempotencyKey('meter', `${equipmentId}-${Date.now()}`));
 
-  // Idempotent return if this exact meter update was already processed (e.g., retried job event)
-  const existingLog = await prisma.equipmentMeterHistory.findUnique({ where: { idempotencyKey } });
-  if (existingLog) {
-    const eq = await prisma.equipment.findUnique({ where: { id: equipmentId } });
-    return { meterEntry: existingLog, equipment: eq, deduplicated: true };
-  }
-
   const result = await prisma.$transaction(async (tx) => {
     const eqRows = await tx.$queryRaw`
       SELECT id, "equipmentCode", "currentEngineHours"
       FROM equipment WHERE id = ${equipmentId}::uuid FOR UPDATE
     `;
     if (!eqRows.length) throw errors.notFound('Equipment not found');
+
+    // Check idempotency key inside the locked transaction to prevent duplicate inserts under race conditions
+    const existingLog = await tx.equipmentMeterHistory.findUnique({ where: { idempotencyKey } });
+    if (existingLog) {
+      const eq = await tx.equipment.findUnique({ where: { id: equipmentId } });
+      return { meterEntry: existingLog, equipment: eq, deduplicated: true };
+    }
+
     const prev = Number(eqRows[0].currentEngineHours);
     const next = Number(payload.newHours);
 
@@ -395,6 +444,13 @@ async function recordMeterReading(equipmentId, payload, user, req) {
       throw errors.unprocessable(
         `New meter reading (${next} hrs) cannot be lower than current reading (${prev} hrs) without an approved correction or meter replacement workflow.`,
         'METER_READING_DECREASE'
+      );
+    }
+
+    if (next < prev && allowDecrease && user?.role === 'MECHANIC') {
+      throw errors.forbidden(
+        'Mechanics cannot perform meter rollback corrections. Manager approval is required.',
+        'METER_CORRECTION_FORBIDDEN'
       );
     }
 

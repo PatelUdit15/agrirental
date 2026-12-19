@@ -30,6 +30,15 @@ export function errorHandler(err, _req, res, _next) {
     }
   }
 
+  if (err instanceof Prisma.PrismaClientValidationError) {
+    return sendError(
+      res,
+      400,
+      'VALIDATION_ERROR',
+      env.isProd ? 'Invalid request parameters' : err.message
+    );
+  }
+
   if (err?.code === 'LIMIT_FILE_SIZE') {
     return sendError(res, 400, 'FILE_TOO_LARGE', 'Uploaded file exceeds the 5 MB size limit');
   }

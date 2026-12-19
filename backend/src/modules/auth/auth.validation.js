@@ -9,6 +9,10 @@ export const refreshSchema = z.object({
   refreshToken: z.string().min(1).optional(),
 });
 
+export const logoutSchema = z.object({
+  refreshToken: z.string().min(1).optional(),
+});
+
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
   newPassword: z

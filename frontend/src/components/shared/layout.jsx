@@ -77,10 +77,14 @@ export function Sidebar({ mobileOpen, onClose }) {
       </nav>
 
       <div className="border-t border-white/10 p-4">
-        <div className="rounded-btn bg-white/5 p-3">
+        <NavLink
+          to="/profile"
+          onClick={onClose}
+          className="block rounded-btn bg-white/5 p-3 transition-colors hover:bg-white/10"
+        >
           <p className="truncate text-[13px] font-medium text-white">{user?.name || 'Staff User'}</p>
           <p className="mt-0.5 truncate text-[11px] text-white/65">{humanizeEnum(user?.role)}</p>
-        </div>
+        </NavLink>
       </div>
     </div>
   );
@@ -164,10 +168,15 @@ export function Header({ onOpenMobileMenu, onOpenChangePassword }) {
             <span>Password</span>
           </button>
         )}
-        <div className="hidden border-l border-border pl-3 text-right md:block">
+        <button
+          type="button"
+          onClick={() => navigate('/profile')}
+          className="hidden border-l border-border pl-3 text-right transition-opacity hover:opacity-80 md:block"
+          title="View My Profile"
+        >
           <p className="text-[13px] font-medium text-ink leading-tight">{user?.name}</p>
           <p className="text-[11px] text-muted">{humanizeEnum(user?.role)}</p>
-        </div>
+        </button>
         <button
           type="button"
           onClick={handleLogout}
@@ -208,7 +217,11 @@ export function AppLayout({ children }) {
   const [pwdSaving, setPwdSaving] = useState(false);
 
   const handlePasswordChange = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
+    if (!pwdForm.currentPassword || !pwdForm.newPassword || !pwdForm.confirmPassword) {
+      toast.error('Please fill in all password fields');
+      return;
+    }
     if (pwdForm.newPassword !== pwdForm.confirmPassword) {
       toast.error('New password and confirmation do not match');
       return;
@@ -264,13 +277,13 @@ export function AppLayout({ children }) {
             <Button variant="outline" onClick={() => setPwdOpen(false)} disabled={pwdSaving}>
               Cancel
             </Button>
-            <Button loading={pwdSaving} onClick={handlePasswordChange}>
+            <Button type="submit" form="change-password-form" loading={pwdSaving}>
               Update Password
             </Button>
           </>
         }
       >
-        <form onSubmit={handlePasswordChange} className="space-y-4">
+        <form id="change-password-form" onSubmit={handlePasswordChange} className="space-y-4">
           <Input
             label="Current Password"
             type="password"

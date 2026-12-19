@@ -11,7 +11,7 @@ function setRefreshCookie(res, token) {
     sameSite: env.isProd ? 'strict' : 'lax',
     secure: env.isProd,
     path: '/api/v1/auth',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: authService.parseDurationToMs(env.JWT_REFRESH_EXPIRES_IN),
   });
 }
 

@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, Printer } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { hasPermission } from '../../config/navigation.js';
 import {
   PageHeader,
   DateRangePicker,
@@ -11,28 +13,44 @@ import {
   StatCard,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatINR, todayIstIso, humanizeEnum } from '../../utils/format.js';
+import { extractErrorMessage, formatINR, todayIstIso, humanizeKey } from '../../utils/format.js';
 
 const REPORTS = [
   { id: 'daily-summary', label: 'Daily Summary' },
   { id: 'weekly-summary', label: 'Weekly Summary' },
   { id: 'seasonal-summary', label: 'Seasonal Summary' },
+  { id: 'soybean-season', label: 'Soybean Season' },
+  { id: 'wheat-season', label: 'Wheat Season' },
+  { id: 'seasonal-comparison', label: 'Seasonal Comparison' },
   { id: 'revenue', label: 'Revenue Report' },
+  { id: 'service-revenue', label: 'Service Revenue' },
+  { id: 'village-revenue', label: 'Village Revenue' },
+  { id: 'farmer-revenue', label: 'Farmer Revenue' },
   { id: 'collections', label: 'Collection Report' },
+  { id: 'cash-movement', label: 'Cash Movement' },
   { id: 'outstanding', label: 'Outstanding Receivables' },
   { id: 'village-dues', label: 'Village-Wise Dues' },
+  { id: 'expense-summary', label: 'Expense Summary' },
   { id: 'machine-profitability', label: 'Equipment Profitability' },
+  { id: 'machine-revenue', label: 'Machine Revenue' },
+  { id: 'machine-costs', label: 'Machine Running Costs' },
   { id: 'machine-utilization', label: 'Equipment Utilization' },
+  { id: 'idle-equipment', label: 'Idle Equipment' },
   { id: 'fuel-costs', label: 'Fuel Expense Report' },
   { id: 'maintenance-expenses', label: 'Maintenance Expenses' },
+  { id: 'breakdown-costs', label: 'Breakdown Repair Costs' },
   { id: 'operator-payroll', label: 'Operator Payroll' },
-  { id: 'loans-subsidies', label: 'Loans & EMI' },
+  { id: 'loans-subsidies', label: 'Loans & Subsidies' },
+  { id: 'emi-schedule', label: 'EMI Schedule' },
   { id: 'subsidy-claims', label: 'Subsidy Claims' },
   { id: 'deposit-liabilities', label: 'Deposit Liabilities' },
+  { id: 'deposit-refunds', label: 'Deposit Refunds' },
 ];
 
 export default function ReportsPage() {
+  const { user } = useAuth();
   const toast = useToast();
+  const canExport = hasPermission(user, ['reports:export']);
   const [selectedType, setSelectedType] = useState('revenue');
   const [dateFilter, setDateFilter] = useState({
     period: 'season',
@@ -81,7 +99,7 @@ export default function ReportsPage() {
         subtitle={
           report?.filter
             ? `${REPORTS.find((r) => r.id === selectedType)?.label} · ${report.filter.label} (${report.filter.startDateIst} to ${report.filter.endDateIst})`
-            : '12 standardized ERP reports with CSV export and printable layout'
+            : `${REPORTS.length} standardized ERP reports with CSV export and printable layout`
         }
         actions={
           <>
@@ -91,9 +109,11 @@ export default function ReportsPage() {
               endDate={dateFilter.endDate}
               onChange={setDateFilter}
             />
-            <Button variant="outline" icon={Download} onClick={handleExportCsv}>
-              Export CSV
-            </Button>
+            {canExport && (
+              <Button variant="outline" icon={Download} onClick={handleExportCsv}>
+                Export CSV
+              </Button>
+            )}
             <Button icon={Printer} onClick={() => window.print()}>
               Print
             </Button>
@@ -127,11 +147,11 @@ export default function ReportsPage() {
       {summaryEntries.length > 0 && (
         <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {summaryEntries.map(([k, v]) => {
-            const isMoney = /revenue|amount|cost|due|paid|outstanding|payroll|cash|upi|principal|subsidy|collected/i.test(k);
+            const isMoney = /totalCollections|operatingExpenses|operatingSurplus|totalInflow|totalOutflow|netCashMovement|totalOperating|totalCapital|revenueDiff|expenseDiff|surplusDiff|totalInterest|revenue|amount|cost|due|paid|outstanding|payroll|cash|upi|principal|subsidy|collected/i.test(k);
             return (
               <StatCard
                 key={k}
-                title={humanizeEnum(k)}
+                title={humanizeKey(k)}
                 value={typeof v === 'number' && isMoney ? formatINR(v) : String(v)}
               />
             );

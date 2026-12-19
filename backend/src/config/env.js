@@ -14,6 +14,8 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   TIMEZONE: z.string().default('Asia/Kolkata'),
   UPLOAD_DIR: z.string().default('./uploads'),
+  CLOUDINARY_URL: z.string().optional().default(''),
+  CLOUDINARY_FOLDER: z.string().default('dharti-erp'),
   ENABLE_DEV_SEED_SAMPLES: z.string().optional().default('false'),
   SEED_DEFAULT_ADMIN_EMAIL: z.string().email().default('admin@dhartierp.local'),
   SEED_DEFAULT_ADMIN_PASSWORD: z.string().min(8).default('ChangeMe@12345'),
@@ -23,6 +25,17 @@ const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
   console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
   process.exit(1);
+}
+
+if (parsed.data.NODE_ENV === 'production') {
+  if (parsed.data.SEED_DEFAULT_ADMIN_PASSWORD === 'ChangeMe@12345') {
+    console.error('SECURITY ERROR: Default SEED_DEFAULT_ADMIN_PASSWORD ("ChangeMe@12345") must not be used in production.');
+    process.exit(1);
+  }
+  if (parsed.data.JWT_ACCESS_SECRET === parsed.data.JWT_REFRESH_SECRET) {
+    console.error('SECURITY ERROR: JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct in production.');
+    process.exit(1);
+  }
 }
 
 export const env = {

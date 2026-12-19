@@ -7,6 +7,15 @@ export const recordPayment = asyncHandler(async (req, res) => {
   return sendSuccess(res, payment, 'Payment recorded successfully', 201);
 });
 
+export const confirmPayment = asyncHandler(async (req, res) => {
+  const payment = await svc.confirmPayment({
+    id: req.params.id,
+    data: req.body,
+    req,
+  });
+  return sendSuccess(res, payment, 'Pending payment confirmed successfully');
+});
+
 export const allocatePayment = asyncHandler(async (req, res) => {
   const payment = await svc.allocateExistingPayment({
     id: req.params.id,

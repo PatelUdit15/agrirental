@@ -11,11 +11,11 @@ import * as schedulingAdapter from './adapters/schedulingAdapter.js';
 import * as notificationAdapter from './adapters/notificationAdapter.js';
 import { recordAuditLog } from '../../middleware/audit.js';
 import { syncApprovedExpense } from './adapters/financeAdapter.js';
-const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req }) => recordAuditLog({ req, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
+const auditAdapter = { recordAudit: ({ user, action, entityType, entityId, beforeData, afterData, req, tx }) => recordAuditLog({ req, tx, actor: user, action, entityType, entityId, beforeData, afterData }).catch(() => {}) };
 
-// Strict repair lifecycle transitions from rohit.md §15
+// Strict repair lifecycle transitions from rohit.md §15 (must assign before starting/waiting/repairing)
 const ALLOWED_REPAIR_TRANSITIONS = {
-  REPORTED: ['ASSIGNED', 'IN_PROGRESS', 'WAITING_FOR_PARTS'],
+  REPORTED: ['ASSIGNED'],
   ASSIGNED: ['IN_PROGRESS', 'WAITING_FOR_PARTS'],
   IN_PROGRESS: ['WAITING_FOR_PARTS', 'REPAIRED'],
   WAITING_FOR_PARTS: ['IN_PROGRESS', 'REPAIRED'],
@@ -120,8 +120,25 @@ async function createMaintenanceRecord(payload, user, req) {
   const eq = await prisma.equipment.findUnique({ where: { id: payload.equipmentId } });
   if (!eq) throw errors.notFound('Equipment not found');
 
+  if (payload.scheduleId) {
+    const sched = await prisma.maintenanceSchedule.findUnique({ where: { id: payload.scheduleId } });
+    if (!sched) throw errors.notFound('Maintenance schedule not found');
+    if (sched.equipmentId !== payload.equipmentId) {
+      throw errors.unprocessable(
+        'Selected maintenance schedule belongs to a different equipment asset.',
+        'SCHEDULE_EQUIPMENT_MISMATCH'
+      );
+    }
+  }
+
   let schedulingBlockRef = null;
   if (payload.scheduledStart && payload.scheduledEnd) {
+    if (new Date(payload.scheduledEnd) <= new Date(payload.scheduledStart)) {
+      throw errors.unprocessable(
+        'Maintenance scheduledEnd must be after scheduledStart.',
+        'INVALID_MAINTENANCE_WINDOW'
+      );
+    }
     // Coordinate overlap check with Udit's scheduling authority
     const overlap = await schedulingAdapter.checkBookingOverlap({
       equipmentId: payload.equipmentId,
@@ -129,7 +146,8 @@ async function createMaintenanceRecord(payload, user, req) {
       endTime: payload.scheduledEnd,
     });
     if (overlap.hasOverlap) {
-      throw errors.conflict(`Maintenance window overlaps ${overlap.conflictingBookings.length} confirmed booking(s). Reschedule affected bookings with Fleet Manager first.`
+      throw errors.conflict(
+        `Maintenance window overlaps ${overlap.conflictingBookings.length} confirmed booking(s). Reschedule affected bookings with Fleet Manager first.`
       );
     }
 
@@ -139,9 +157,17 @@ async function createMaintenanceRecord(payload, user, req) {
       endTime: payload.scheduledEnd,
       reason: `Scheduled ${payload.maintenanceType}`,
       referenceCode: eq.equipmentCode,
+      type: 'MAINTENANCE',
     });
     schedulingBlockRef = block.blockRef;
   }
+
+  const startDt = payload.scheduledStart ? new Date(payload.scheduledStart) : null;
+  const endDt = payload.scheduledEnd ? new Date(payload.scheduledEnd) : null;
+  const now = new Date();
+  const status = startDt ? 'SCHEDULED' : 'IN_PROGRESS';
+  const windowCoversNow = Boolean(startDt && startDt <= now && (!endDt || endDt >= now));
+  const shouldMarkUnderMaintenance = status === 'IN_PROGRESS' || windowCoversNow;
 
   const totalCost = Number((Number(payload.labourCost || 0) + Number(payload.partsCost || 0)).toFixed(2));
 
@@ -152,11 +178,11 @@ async function createMaintenanceRecord(payload, user, req) {
         equipmentId: payload.equipmentId,
         scheduleId: payload.scheduleId || null,
         maintenanceType: payload.maintenanceType,
-        status: payload.scheduledStart ? 'SCHEDULED' : 'IN_PROGRESS',
+        status,
         assignedMechanicId: payload.assignedMechanicId || null,
         assignedMechanicName: payload.assignedMechanicName || null,
-        scheduledStart: payload.scheduledStart ? new Date(payload.scheduledStart) : null,
-        scheduledEnd: payload.scheduledEnd ? new Date(payload.scheduledEnd) : null,
+        scheduledStart: startDt,
+        scheduledEnd: endDt,
         meterReadingAtService:
           payload.meterReadingAtService != null ? toDecimal(payload.meterReadingAtService) : eq.currentEngineHours,
         workPerformed: payload.workPerformed || null,
@@ -170,7 +196,7 @@ async function createMaintenanceRecord(payload, user, req) {
       include: { equipment: true },
     });
 
-    if (eq.condition === 'ACTIVE') {
+    if (shouldMarkUnderMaintenance && eq.condition === 'ACTIVE') {
       await tx.equipment.update({
         where: { id: eq.id },
         data: { condition: 'UNDER_MAINTENANCE' },
@@ -185,7 +211,7 @@ async function createMaintenanceRecord(payload, user, req) {
     action: 'MAINTENANCE_RECORD_CREATED',
     entityType: 'MaintenanceRecord',
     entityId: record.id,
-    afterData: { maintenanceCode: record.maintenanceCode, equipmentCode: eq.equipmentCode },
+    afterData: { maintenanceCode: record.maintenanceCode, equipmentCode: eq.equipmentCode, status },
     req,
   });
 
@@ -202,21 +228,39 @@ async function completeMaintenanceRecord(id, payload, user, req) {
     throw errors.conflict('Maintenance record is already completed.');
   }
 
+  const prevHours = toMoneyNumber(existing.equipment.currentEngineHours);
   const serviceMeter =
-    payload.meterReadingAtService != null
-      ? Number(payload.meterReadingAtService)
-      : toMoneyNumber(existing.equipment.currentEngineHours);
+    payload.meterReadingAtService != null ? Number(payload.meterReadingAtService) : prevHours;
 
+  if (serviceMeter < prevHours) {
+    throw errors.unprocessable(
+      `Service meter reading (${serviceMeter} hrs) cannot be lower than current equipment meter (${prevHours} hrs).`,
+      'METER_READING_DECREASE'
+    );
+  }
+
+  const safetyApproved = payload.safetyCheckApproved !== false;
   const totalCost = Number((Number(payload.labourCost || 0) + Number(payload.partsCost || 0)).toFixed(2));
 
-  const updated = await prisma.$transaction(async (tx) => {
+  let updated = await prisma.$transaction(async (tx) => {
+    const eqRows = await tx.$queryRaw`
+      SELECT id, "currentEngineHours", condition FROM equipment WHERE id = ${existing.equipmentId}::uuid FOR UPDATE
+    `;
+    const lockedPrevHours = Number(eqRows[0].currentEngineHours);
+    if (serviceMeter < lockedPrevHours) {
+      throw errors.unprocessable(
+        `Service meter reading (${serviceMeter} hrs) cannot be lower than current equipment meter (${lockedPrevHours} hrs).`,
+        'METER_READING_DECREASE'
+      );
+    }
+
     const rec = await tx.maintenanceRecord.update({
       where: { id },
       data: {
         status: 'COMPLETED',
         completedAt: new Date(),
-        safetyCheckApproved: Boolean(payload.safetyCheckApproved !== false),
-        safetyApprovedById: payload.safetyCheckApproved !== false ? user?.id || null : null,
+        safetyCheckApproved: safetyApproved,
+        safetyApprovedById: safetyApproved ? user?.id || null : null,
         meterReadingAtService: toDecimal(serviceMeter),
         workPerformed: payload.workPerformed,
         labourCost: toDecimal(payload.labourCost || 0),
@@ -227,31 +271,53 @@ async function completeMaintenanceRecord(id, payload, user, req) {
       include: { equipment: true },
     });
 
-    // Update equipment last service hours & return to ACTIVE if no open repairs remain
+    if (serviceMeter > lockedPrevHours) {
+      await tx.equipmentMeterHistory.create({
+        data: {
+          equipmentId: existing.equipmentId,
+          previousHours: toDecimal(lockedPrevHours),
+          newHours: toDecimal(serviceMeter),
+          deltaHours: toDecimal(serviceMeter - lockedPrevHours),
+          source: 'MAINTENANCE',
+          idempotencyKey: `maint-meter:${existing.id}`,
+          approvedById: user?.id || null,
+          reason: `Maintenance ${existing.maintenanceCode} completed`,
+          recordedAt: new Date(),
+        },
+      });
+    }
+
+    // Update equipment last service hours & return to ACTIVE only if safety approved and no open repair/maintenance remains
     const openRepair = await tx.repairTask.findFirst({
-      where: { equipmentId: existing.equipmentId, status: { notIn: ['REPAIRED', 'CLOSED'] } },
+      where: { equipmentId: existing.equipmentId, status: { not: 'CLOSED' } },
     });
+    const otherActiveMaint = await tx.maintenanceRecord.findFirst({
+      where: { equipmentId: existing.equipmentId, id: { not: existing.id }, status: 'IN_PROGRESS' },
+    });
+    const nextCurrentHours = Math.max(serviceMeter, lockedPrevHours);
 
     await tx.equipment.update({
       where: { id: existing.equipmentId },
       data: {
         lastServiceEngineHours: toDecimal(serviceMeter),
-        currentEngineHours:
-          serviceMeter > toMoneyNumber(existing.equipment.currentEngineHours)
-            ? toDecimal(serviceMeter)
-            : existing.equipment.currentEngineHours,
-        condition: openRepair ? existing.equipment.condition : 'ACTIVE',
+        currentEngineHours: toDecimal(nextCurrentHours),
+        condition: !safetyApproved || openRepair || otherActiveMaint ? existing.equipment.condition : 'ACTIVE',
       },
     });
 
     if (existing.scheduleId && existing.schedule) {
-      const nextDue = serviceMeter + toMoneyNumber(existing.schedule.intervalHours);
+      const calc = computeMaintenanceStatus(
+        nextCurrentHours,
+        serviceMeter,
+        existing.schedule.intervalHours,
+        existing.schedule.upcomingThreshold
+      );
       await tx.maintenanceSchedule.update({
         where: { id: existing.scheduleId },
         data: {
           lastServiceHours: toDecimal(serviceMeter),
-          nextDueHours: toDecimal(nextDue),
-          status: 'OK',
+          nextDueHours: toDecimal(calc.nextDueHours),
+          status: calc.status,
         },
       });
     }
@@ -259,7 +325,7 @@ async function completeMaintenanceRecord(id, payload, user, req) {
     return rec;
   });
 
-  if (existing.schedulingBlockRef) {
+  if (safetyApproved && existing.schedulingBlockRef) {
     await schedulingAdapter.releaseSchedulingBlock({
       blockRef: existing.schedulingBlockRef,
       equipmentId: existing.equipmentId,
@@ -267,12 +333,39 @@ async function completeMaintenanceRecord(id, payload, user, req) {
     });
   }
 
+  // Sync idempotent maintenance expense to Daksh's Finance module
+  if (totalCost > 0 && updated.status === 'COMPLETED') {
+    const expenseSync = await syncApprovedExpense({
+      sourceModule: 'ROHIT_MAINTENANCE',
+      sourceRecordId: id,
+      category: 'MAINTENANCE',
+      amount: totalCost,
+      equipment: existing.equipment,
+      description: `Maintenance ${existing.maintenanceCode} on ${existing.equipment.equipmentCode}`,
+      notes: payload.workPerformed,
+      req,
+    });
+    if (expenseSync.expenseId) {
+      updated = await prisma.maintenanceRecord.update({
+        where: { id },
+        data: { expenseId: expenseSync.expenseId, expenseSyncedAt: new Date() },
+        include: { equipment: true },
+      });
+    } else if (expenseSync.failed && expenseSync.error) {
+      updated = await prisma.maintenanceRecord.update({
+        where: { id },
+        data: { notes: `${updated.notes ? `${updated.notes} | ` : ''}[EXPENSE_SYNC_FAILED: ${expenseSync.error}]` },
+        include: { equipment: true },
+      });
+    }
+  }
+
   await auditAdapter.recordAudit({
     user,
     action: 'MAINTENANCE_COMPLETED',
     entityType: 'MaintenanceRecord',
     entityId: id,
-    afterData: { maintenanceCode: updated.maintenanceCode, totalCost, serviceMeter },
+    afterData: { maintenanceCode: updated.maintenanceCode, totalCost, serviceMeter, safetyApproved },
     req,
   });
 
@@ -438,86 +531,116 @@ async function getRepairById(id) {
 }
 
 async function updateRepairTask(id, payload, user, req) {
-  const existing = await prisma.repairTask.findUnique({
-    where: { id },
-    include: { breakdownReport: { include: { equipment: true } }, stockMovements: true },
-  });
-  if (!existing) throw errors.notFound('Repair task not found');
+  const { updated, existing, nextStatus, safetyApproved, totalCost } = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM repair_tasks WHERE id = ${id}::uuid FOR UPDATE`;
 
-  // Phase 2 §16 / §29: Record-level authorization — a MECHANIC can only modify their assigned or unassigned repairs
-  if (
-    user?.role === 'MECHANIC' &&
-    existing.assignedMechanicId &&
-    existing.assignedMechanicId !== user.id &&
-    existing.assignedMechanicId !== user.employeeCode
-  ) {
-    throw errors.forbidden(
-      'You are not authorized to modify another mechanic\'s assigned repair record.',
-      'MECHANIC_RECORD_FORBIDDEN'
-    );
-  }
+    const existingRow = await tx.repairTask.findUnique({
+      where: { id },
+      include: { breakdownReport: { include: { equipment: true } }, stockMovements: true },
+    });
+    if (!existingRow) throw errors.notFound('Repair task not found');
 
-  if (payload.status && payload.status !== existing.status) {
-    const allowed = ALLOWED_REPAIR_TRANSITIONS[existing.status] || [];
-    if (!allowed.includes(payload.status)) {
+    if (user?.role === 'MECHANIC') {
+      const isAssignedToSelf =
+        existingRow.assignedMechanicId &&
+        (existingRow.assignedMechanicId === user.id || existingRow.assignedMechanicId === user.employeeCode);
+
+      if (existingRow.assignedMechanicId && !isAssignedToSelf) {
+        throw errors.forbidden(
+          "You are not authorized to modify another mechanic's assigned repair record.",
+          'MECHANIC_RECORD_FORBIDDEN'
+        );
+      }
+      if (!existingRow.assignedMechanicId) {
+        throw errors.forbidden(
+          'Mechanics cannot claim or edit unassigned repairs. Inventory Manager or Super Admin must assign it first.',
+          'MECHANIC_UNASSIGNED_FORBIDDEN'
+        );
+      }
+      if (
+        payload.assignedMechanicId !== undefined &&
+        payload.assignedMechanicId !== existingRow.assignedMechanicId
+      ) {
+        throw errors.forbidden(
+          'Mechanics cannot reassign repairs to another mechanic.',
+          'REASSIGNMENT_FORBIDDEN'
+        );
+      }
+      if (payload.safetyCheckApproved === true && !existingRow.safetyCheckApproved) {
+        throw errors.forbidden(
+          'Mechanics cannot self-approve safety checks. Inventory Manager or Super Admin approval is required.',
+          'SELF_APPROVAL_FORBIDDEN'
+        );
+      }
+    }
+
+    if (payload.status && payload.status !== existingRow.status) {
+      const allowed = ALLOWED_REPAIR_TRANSITIONS[existingRow.status] || [];
+      if (!allowed.includes(payload.status)) {
+        throw errors.unprocessable(
+          `Cannot transition repair from ${existingRow.status} to ${payload.status}. Allowed: ${allowed.join(', ') || 'none'}.`,
+          'INVALID_REPAIR_TRANSITION'
+        );
+      }
+    }
+
+    const computedNextStatus = payload.status || existingRow.status;
+    const computedSafetyApproved = payload.safetyCheckApproved ?? existingRow.safetyCheckApproved;
+
+    // Do NOT release equipment until repair completion AND safety check are approved
+    if (computedNextStatus === 'CLOSED' && !computedSafetyApproved) {
       throw errors.unprocessable(
-        `Cannot transition repair from ${existing.status} to ${payload.status}. Allowed: ${allowed.join(', ') || 'none'}.`,
-        'INVALID_REPAIR_TRANSITION'
+        'Equipment cannot be released or repair closed without safetyCheckApproved = true.',
+        'SAFETY_CHECK_REQUIRED'
       );
     }
-  }
 
-  const nextStatus = payload.status || existing.status;
-  const safetyApproved = payload.safetyCheckApproved ?? existing.safetyCheckApproved;
+    const partsCost = existingRow.stockMovements
+      .filter((m) => m.movementType === 'REPAIR_CONSUMPTION')
+      .reduce((sum, m) => sum + toMoneyNumber(m.totalCost), 0);
+    const labourCost =
+      payload.labourCost != null ? Number(payload.labourCost) : toMoneyNumber(existingRow.labourCost);
+    const externalRepairCost =
+      payload.externalRepairCost != null
+        ? Number(payload.externalRepairCost)
+        : toMoneyNumber(existingRow.externalRepairCost);
+    const computedTotalCost = Number((labourCost + partsCost + externalRepairCost).toFixed(2));
 
-  // Do NOT release equipment until repair completion AND safety check are approved
-  if (nextStatus === 'CLOSED' && !safetyApproved) {
-    throw errors.unprocessable('Equipment cannot be released or repair closed without safetyCheckApproved = true.', 'SAFETY_CHECK_REQUIRED');
-  }
-
-  const partsCost = existing.stockMovements
-    .filter((m) => m.movementType === 'REPAIR_CONSUMPTION')
-    .reduce((sum, m) => sum + toMoneyNumber(m.totalCost), 0);
-  const labourCost = payload.labourCost != null ? Number(payload.labourCost) : toMoneyNumber(existing.labourCost);
-  const externalRepairCost =
-    payload.externalRepairCost != null ? Number(payload.externalRepairCost) : toMoneyNumber(existing.externalRepairCost);
-  const totalCost = Number((labourCost + partsCost + externalRepairCost).toFixed(2));
-
-  const updated = await prisma.$transaction(async (tx) => {
     const rep = await tx.repairTask.update({
       where: { id },
       data: {
-        status: nextStatus,
-        assignedMechanicId: payload.assignedMechanicId ?? existing.assignedMechanicId,
-        assignedMechanicName: payload.assignedMechanicName ?? existing.assignedMechanicName,
-        diagnosis: payload.diagnosis ?? existing.diagnosis,
-        rootCause: payload.rootCause ?? existing.rootCause,
-        workPerformed: payload.workPerformed ?? existing.workPerformed,
-        repairInstructions: payload.repairInstructions ?? existing.repairInstructions,
-        requiredPartsNote: payload.requiredPartsNote ?? existing.requiredPartsNote,
-        labourHours: payload.labourHours != null ? toDecimal(payload.labourHours) : existing.labourHours,
+        status: computedNextStatus,
+        assignedMechanicId: payload.assignedMechanicId ?? existingRow.assignedMechanicId,
+        assignedMechanicName: payload.assignedMechanicName ?? existingRow.assignedMechanicName,
+        diagnosis: payload.diagnosis ?? existingRow.diagnosis,
+        rootCause: payload.rootCause ?? existingRow.rootCause,
+        workPerformed: payload.workPerformed ?? existingRow.workPerformed,
+        repairInstructions: payload.repairInstructions ?? existingRow.repairInstructions,
+        requiredPartsNote: payload.requiredPartsNote ?? existingRow.requiredPartsNote,
+        labourHours: payload.labourHours != null ? toDecimal(payload.labourHours) : existingRow.labourHours,
         labourCost: toDecimal(labourCost),
         partsCost: toDecimal(partsCost),
         externalRepairCost: toDecimal(externalRepairCost),
-        totalCost: toDecimal(totalCost),
-        safetyInspectionResult: payload.safetyInspectionResult ?? existing.safetyInspectionResult,
+        totalCost: toDecimal(computedTotalCost),
+        safetyInspectionResult: payload.safetyInspectionResult ?? existingRow.safetyInspectionResult,
         estimatedRepairHours:
           payload.estimatedRepairHours != null
             ? toDecimal(payload.estimatedRepairHours)
-            : existing.estimatedRepairHours,
-        finalCondition: payload.finalCondition ?? existing.finalCondition,
-        safetyCheckApproved: safetyApproved,
+            : existingRow.estimatedRepairHours,
+        finalCondition: payload.finalCondition ?? existingRow.finalCondition,
+        safetyCheckApproved: computedSafetyApproved,
         safetyApprovedById:
-          payload.safetyCheckApproved && !existing.safetyCheckApproved
+          payload.safetyCheckApproved && !existingRow.safetyCheckApproved
             ? user?.id || null
-            : existing.safetyApprovedById,
+            : existingRow.safetyApprovedById,
         safetyApprovedAt:
-          payload.safetyCheckApproved && !existing.safetyCheckApproved
+          payload.safetyCheckApproved && !existingRow.safetyCheckApproved
             ? new Date()
-            : existing.safetyApprovedAt,
-        completedAt: nextStatus === 'REPAIRED' && !existing.completedAt ? new Date() : existing.completedAt,
-        closedAt: nextStatus === 'CLOSED' ? new Date() : existing.closedAt,
-        notes: payload.notes ?? existing.notes,
+            : existingRow.safetyApprovedAt,
+        completedAt:
+          computedNextStatus === 'REPAIRED' && !existingRow.completedAt ? new Date() : existingRow.completedAt,
+        closedAt: computedNextStatus === 'CLOSED' ? new Date() : existingRow.closedAt,
+        notes: payload.notes ?? existingRow.notes,
       },
       include: {
         breakdownReport: { include: { equipment: true } },
@@ -525,38 +648,60 @@ async function updateRepairTask(id, payload, user, req) {
       },
     });
 
-    if (nextStatus === 'CLOSED' && safetyApproved) {
+    if (computedNextStatus === 'CLOSED' && computedSafetyApproved) {
       await tx.breakdownReport.update({
-        where: { id: existing.breakdownReportId },
+        where: { id: existingRow.breakdownReportId },
         data: { resolvedAt: new Date() },
       });
 
-      // Return equipment to ACTIVE only when no other open breakdown repairs exist
+      // Return equipment to ACTIVE only when no other open repairs or IN_PROGRESS maintenance exist
       const otherOpen = await tx.repairTask.findFirst({
         where: {
-          equipmentId: existing.equipmentId,
-          id: { not: existing.id },
+          equipmentId: existingRow.equipmentId,
+          id: { not: existingRow.id },
           status: { not: 'CLOSED' },
         },
       });
-      if (!otherOpen) {
+      const activeMaint = await tx.maintenanceRecord.findFirst({
+        where: { equipmentId: existingRow.equipmentId, status: 'IN_PROGRESS' },
+      });
+      if (!otherOpen && !activeMaint) {
         await tx.equipment.update({
-          where: { id: existing.equipmentId },
+          where: { id: existingRow.equipmentId },
           data: { condition: 'ACTIVE' },
         });
       }
     }
 
-    return rep;
+    await auditAdapter.recordAudit({
+      user,
+      action: 'REPAIR_UPDATED',
+      entityType: 'RepairTask',
+      entityId: id,
+      beforeData: { status: existingRow.status, safetyCheckApproved: existingRow.safetyCheckApproved },
+      afterData: { status: computedNextStatus, safetyCheckApproved: computedSafetyApproved, totalCost: computedTotalCost },
+      req,
+      tx,
+    });
+
+    return {
+      updated: rep,
+      existing: existingRow,
+      nextStatus: computedNextStatus,
+      safetyApproved: computedSafetyApproved,
+      totalCost: computedTotalCost,
+    };
   });
 
   if (nextStatus === 'CLOSED' && safetyApproved) {
-    // Release ONLY this repair's block (never unrelated maintenance/booking blocks!)
-    await schedulingAdapter.releaseSchedulingBlock({
-      blockRef: existing.breakdownReport.schedulingBlockRef,
-      equipmentId: existing.equipmentId,
-      reason: `Repair ${existing.repairCode} completed and safety-approved`,
-    });
+    // Release ONLY this repair's specific block (never unrelated maintenance/booking blocks!)
+    if (existing.breakdownReport.schedulingBlockRef) {
+      await schedulingAdapter.releaseSchedulingBlock({
+        blockRef: existing.breakdownReport.schedulingBlockRef,
+        equipmentId: existing.equipmentId,
+        reason: `Repair ${existing.repairCode} completed and safety-approved`,
+      });
+    }
 
     // Sync idempotent repair expense to Daksh's Finance module
     if (totalCost > 0) {
@@ -574,6 +719,11 @@ async function updateRepairTask(id, payload, user, req) {
           where: { id },
           data: { expenseId: expenseSync.expenseId, expenseSyncedAt: new Date() },
         });
+      } else if (expenseSync.failed && expenseSync.error) {
+        await prisma.repairTask.update({
+          where: { id },
+          data: { notes: `${updated.notes ? `${updated.notes} | ` : ''}[EXPENSE_SYNC_FAILED: ${expenseSync.error}]` },
+        });
       }
     }
 
@@ -588,16 +738,6 @@ async function updateRepairTask(id, payload, user, req) {
       sourceEntityId: id,
     });
   }
-
-  await auditAdapter.recordAudit({
-    user,
-    action: 'REPAIR_UPDATED',
-    entityType: 'RepairTask',
-    entityId: id,
-    beforeData: { status: existing.status, safetyCheckApproved: existing.safetyCheckApproved },
-    afterData: { status: nextStatus, safetyCheckApproved: safetyApproved, totalCost },
-    req,
-  });
 
   return { ...updated, allowedNextStatuses: ALLOWED_REPAIR_TRANSITIONS[updated.status] || [] };
 }

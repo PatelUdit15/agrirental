@@ -15,39 +15,53 @@ import {
   StatusBadge,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINR, formatINRPrecise, todayIstIso } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINR, formatINRPrecise, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
+
+const INITIAL_SETTLE_FORM = {
+  toolRentalId: '',
+  toolRentalCode: '',
+  farmerId: '',
+  farmerNameSnapshot: '',
+  villageNameSnapshot: '',
+  equipmentCodeSnapshot: '',
+  equipmentNameSnapshot: 'Battery Sprayer',
+  normalRentalCharge: '600',
+  lateRentalCharge: '900',
+  approvedDamageCharge: '400',
+  depositCollected: '1000',
+  priorRentalPaid: '0',
+  createRentalInvoice: true,
+  notes: '',
+};
+
+const getInitialRefundForm = () => ({
+  refundMethod: 'CASH',
+  refundReference: '',
+  refundedAt: todayIstIso(),
+  reason: '',
+});
 
 export default function DepositsPage() {
   const toast = useToast();
   const qc = useQueryClient();
   const [settleOpen, setSettleOpen] = useState(false);
   const [refundTarget, setRefundTarget] = useState(null);
-  const [refundForm, setRefundForm] = useState({
-    refundMethod: 'CASH',
-    refundReference: '',
-    refundedAt: todayIstIso(),
-    reason: '',
-  });
+  const [refundForm, setRefundForm] = useState(getInitialRefundForm);
 
-  const [form, setForm] = useState({
-    toolRentalId: '',
-    toolRentalCode: '',
-    farmerId: '',
-    farmerNameSnapshot: '',
-    villageNameSnapshot: '',
-    equipmentCodeSnapshot: '',
-    equipmentNameSnapshot: 'Battery Sprayer',
-    normalRentalCharge: '600',
-    lateRentalCharge: '900',
-    approvedDamageCharge: '400',
-    depositCollected: '1000',
-    priorRentalPaid: '0',
-    createRentalInvoice: true,
-    notes: '',
-  });
+  const [form, setForm] = useState({ ...INITIAL_SETTLE_FORM });
+
+  const closeSettleModal = () => {
+    setSettleOpen(false);
+    setForm({ ...INITIAL_SETTLE_FORM });
+  };
+
+  const closeRefundModal = () => {
+    setRefundTarget(null);
+    setRefundForm(getInitialRefundForm());
+  };
 
   const query = useQuery({
-    queryKey: ['deposits'],
+    queryKey: ['finance-deposits'],
     queryFn: () => unwrap(api.get('/finance/deposits')),
   });
 
@@ -57,10 +71,15 @@ export default function DepositsPage() {
       toast.success(
         `Deposit settled (${res.settlement.settlementNumber}). Refund due: ${formatINR(res.settlement.depositRefundDue)}.`
       );
-      setSettleOpen(false);
-      qc.invalidateQueries({ queryKey: ['deposits'] });
+      closeSettleModal();
+      qc.invalidateQueries({ queryKey: ['finance-deposits'] });
       qc.invalidateQueries({ queryKey: ['invoices'] });
+      qc.invalidateQueries({ queryKey: ['khata'] });
+      qc.invalidateQueries({ queryKey: ['receivables'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -69,14 +88,18 @@ export default function DepositsPage() {
     mutationFn: ({ id, payload }) => unwrap(api.post(`/finance/deposits/${id}/confirm-refund`, payload)),
     onSuccess: (res) => {
       toast.success(`Refund of ${formatINR(res.depositRefundConfirmed)} confirmed!`);
-      setRefundTarget(null);
-      qc.invalidateQueries({ queryKey: ['deposits'] });
+      closeRefundModal();
+      qc.invalidateQueries({ queryKey: ['finance-deposits'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['owner-summary'] });
+      qc.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
   const openFromUpstream = (t) => {
+    const depVal = t.depositAmountCollected ?? t.securityDepositAmount ?? 1000;
     setForm({
       toolRentalId: t.id,
       toolRentalCode: t.rentalCode || '',
@@ -85,10 +108,10 @@ export default function DepositsPage() {
       villageNameSnapshot: t.farmerVillageSnapshot || '',
       equipmentCodeSnapshot: t.equipmentCode || '',
       equipmentNameSnapshot: t.equipmentName || 'Portable Tool',
-      normalRentalCharge: String(t.plannedRentalCharge || 0),
-      lateRentalCharge: String(t.lateRentalCharge || 0),
-      approvedDamageCharge: String(t.approvedDamageCharge || 0),
-      depositCollected: String(t.depositAmountCollected || t.securityDepositAmount || 1000),
+      normalRentalCharge: String(t.plannedRentalCharge ?? 0),
+      lateRentalCharge: String(t.lateRentalCharge ?? 0),
+      approvedDamageCharge: String(t.approvedDamageCharge ?? 0),
+      depositCollected: String(depVal),
       priorRentalPaid: '0',
       createRentalInvoice: true,
       notes: '',
@@ -166,7 +189,7 @@ export default function DepositsPage() {
               { key: 'plannedRentalCharge', label: 'Normal', align: 'right', render: (r) => formatINR(r.plannedRentalCharge) },
               { key: 'lateRentalCharge', label: 'Late', align: 'right', render: (r) => formatINR(r.lateRentalCharge) },
               { key: 'approvedDamageCharge', label: 'Damage', align: 'right', render: (r) => formatINR(r.approvedDamageCharge) },
-              { key: 'securityDepositAmount', label: 'Deposit', align: 'right', render: (r) => formatINR(r.depositAmountCollected || r.securityDepositAmount) },
+              { key: 'securityDepositAmount', label: 'Deposit', align: 'right', render: (r) => formatINR(r.depositAmountCollected ?? r.securityDepositAmount) },
               { key: 'status', label: 'Physical Status', render: (r) => <StatusBadge status={r.status} /> },
               {
                 key: 'action',
@@ -214,7 +237,7 @@ export default function DepositsPage() {
                     variant="secondary"
                     onClick={() => {
                       setRefundTarget(r);
-                      setRefundForm({ refundMethod: 'CASH', refundReference: '', refundedAt: todayIstIso(), reason: '' });
+                      setRefundForm(getInitialRefundForm());
                     }}
                   >
                     Confirm Refund
@@ -228,13 +251,13 @@ export default function DepositsPage() {
       {/* Settle Modal */}
       <Modal
         open={settleOpen}
-        onClose={() => setSettleOpen(false)}
+        onClose={closeSettleModal}
         title="Settle Portable Tool Deposit"
         description="Deducts approved damage once from deposit liability; bills normal + late + excess damage without double counting."
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setSettleOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeSettleModal} disabled={settleMut.isPending}>Cancel</Button>
             <Button
               loading={settleMut.isPending}
               onClick={() =>
@@ -306,21 +329,30 @@ export default function DepositsPage() {
       {/* Confirm Refund Modal */}
       <Modal
         open={Boolean(refundTarget)}
-        onClose={() => setRefundTarget(null)}
+        onClose={closeRefundModal}
         title={`Confirm Refund — ${refundTarget?.settlementNumber || ''}`}
         description={`Actual payout confirmation for ${formatINRPrecise(refundTarget?.depositRefundDue || 0)}.`}
         size="sm"
         footer={
           <>
-            <Button variant="outline" onClick={() => setRefundTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={closeRefundModal} disabled={refundMut.isPending}>Cancel</Button>
             <Button
               loading={refundMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const refundedAtIso = safeIsoFromDateInput(refundForm.refundedAt);
+                if (!refundedAtIso) {
+                  toast.error('Please select a valid refund date');
+                  return;
+                }
                 refundMut.mutate({
                   id: refundTarget.id,
-                  payload: { ...refundForm, refundedAt: new Date(refundForm.refundedAt).toISOString() },
-                })
-              }
+                  payload: {
+                    ...refundForm,
+                    refundedAt: refundedAtIso,
+                    reason: refundForm.reason.trim() || null,
+                  },
+                });
+              }}
             >
               Confirm Refund Paid
             </Button>
@@ -342,6 +374,13 @@ export default function DepositsPage() {
             onChange={(e) => setRefundForm({ ...refundForm, refundReference: e.target.value })}
           />
           <Input label="Refund Date" type="date" required value={refundForm.refundedAt} onChange={(e) => setRefundForm({ ...refundForm, refundedAt: e.target.value })} />
+          <Textarea
+            label="Reason / Remarks (Optional)"
+            rows={2}
+            placeholder="e.g., Refunded directly to farmer at counter"
+            value={refundForm.reason}
+            onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })}
+          />
         </div>
       </Modal>
     </div>

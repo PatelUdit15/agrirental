@@ -60,4 +60,33 @@
     box-shadow: none !important;
     border: 1px solid #d1d5db !important;
   }
+
+  .overflow-x-auto,
+  .overflow-y-auto,
+  .overflow-hidden {
+    overflow: visible !important;
+  }
+
+  .print-drawer-overlay {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+  }
+
+  .print-drawer-backdrop {
+    display: none !important;
+  }
+
+  .print-drawer-panel {
+    position: static !important;
+    height: auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  .print-drawer-body {
+    overflow: visible !important;
+    max-height: none !important;
+  }
 }

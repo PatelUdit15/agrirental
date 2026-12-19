@@ -7,6 +7,15 @@ import { AppLayout, EmptyState, LoadingSkeleton } from '../components/shared/ind
 
 import LoginPage from '../pages/auth/LoginPage.jsx';
 import AdminDashboardPage from '../pages/admin/AdminDashboardPage.jsx';
+import AnalyticsPage from '../pages/admin/AnalyticsPage.jsx';
+import EquipmentPerformancePage from '../pages/admin/EquipmentPerformancePage.jsx';
+import SeasonalReportsPage from '../pages/admin/SeasonalReportsPage.jsx';
+import VillagesPage from '../pages/admin/VillagesPage.jsx';
+import AreaConversionsPage from '../pages/admin/AreaConversionsPage.jsx';
+import CropsSeasonsPage from '../pages/admin/CropsSeasonsPage.jsx';
+import EquipmentCategoriesPage from '../pages/admin/EquipmentCategoriesPage.jsx';
+import RentalPricingPage from '../pages/admin/RentalPricingPage.jsx';
+import GroupPricingPage from '../pages/admin/GroupPricingPage.jsx';
 import UsersPage from '../pages/admin/UsersPage.jsx';
 import RolesPage from '../pages/admin/RolesPage.jsx';
 import SettingsPage from '../pages/admin/SettingsPage.jsx';
@@ -17,27 +26,32 @@ import InvoicesPage from '../pages/finance/InvoicesPage.jsx';
 import InvoiceDetailPage from '../pages/finance/InvoiceDetailPage.jsx';
 import PaymentsPage from '../pages/finance/PaymentsPage.jsx';
 import KhataPage from '../pages/finance/KhataPage.jsx';
+import FarmerStatementPage from '../pages/finance/FarmerStatementPage.jsx';
 import ReceivablesPage from '../pages/finance/ReceivablesPage.jsx';
 import ExpensesPage from '../pages/finance/ExpensesPage.jsx';
 import PayrollPage from '../pages/finance/PayrollPage.jsx';
 import LoansPage from '../pages/finance/LoansPage.jsx';
+import EmiSchedulePage from '../pages/finance/EmiSchedulePage.jsx';
 import SubsidiesPage from '../pages/finance/SubsidiesPage.jsx';
 import DepositsPage from '../pages/finance/DepositsPage.jsx';
+import RefundsPage from '../pages/finance/RefundsPage.jsx';
+import ReconciliationPage from '../pages/finance/ReconciliationPage.jsx';
 
 import ReportsPage from '../pages/reports/ReportsPage.jsx';
 import NotificationsPage from '../pages/notifications/NotificationsPage.jsx';
+import ProfilePage from '../pages/shared/ProfilePage.jsx';
 
 import OperatorDashboardPage from '../pages/operator/OperatorDashboardPage.jsx';
 import OperatorJobsPage from '../pages/operator/OperatorJobsPage.jsx';
 import OperatorJobDetailPage from '../pages/operator/OperatorJobDetailPage.jsx';
 import OperatorJobExecutePage from '../pages/operator/OperatorJobExecutePage.jsx';
-import OperatorJobMeasurementsPage from '../pages/operator/OperatorJobMeasurementsPage.jsx';
-import OperatorJobDowntimePage from '../pages/operator/OperatorJobDowntimePage.jsx';
 import OperatorJobVerificationPage from '../pages/operator/OperatorJobVerificationPage.jsx';
-import OperatorJobFuelPage from '../pages/operator/OperatorJobFuelPage.jsx';
-import OperatorJobBreakdownPage from '../pages/operator/OperatorJobBreakdownPage.jsx';
 import OperatorHistoryPage from '../pages/operator/OperatorHistoryPage.jsx';
 import OperatorProfilePage from '../pages/operator/OperatorProfilePage.jsx';
+import OperatorJobInspectionPage from '../pages/operator/OperatorJobInspectionPage.jsx';
+import OperatorJobHistoryPage from '../pages/operator/OperatorJobHistoryPage.jsx';
+import OperatorWorkHoursPage from '../pages/operator/OperatorWorkHoursPage.jsx';
+import OperatorNotificationsPage from '../pages/operator/OperatorNotificationsPage.jsx';
 
 import InventoryDashboardPage from '../pages/inventory/InventoryDashboardPage.jsx';
 import {
@@ -149,6 +163,86 @@ export function AppRoutes() {
         }
       />
       <Route
+        path="/admin/permissions"
+        element={
+          <ProtectedShell permissions={['admin:roles:read']}>
+            <RolesPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/analytics"
+        element={
+          <ProtectedShell permissions={['admin:dashboard:read']}>
+            <AnalyticsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/equipment-performance"
+        element={
+          <ProtectedShell permissions={['reports:read']}>
+            <EquipmentPerformancePage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/seasonal-reports"
+        element={
+          <ProtectedShell permissions={['reports:read']}>
+            <SeasonalReportsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/villages"
+        element={
+          <ProtectedShell permissions={['admin:settings:read']}>
+            <VillagesPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/area-conversions"
+        element={
+          <ProtectedShell permissions={['admin:settings:read']}>
+            <AreaConversionsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/crops-seasons"
+        element={
+          <ProtectedShell permissions={['admin:settings:read']}>
+            <CropsSeasonsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/equipment-categories"
+        element={
+          <ProtectedShell permissions={['admin:settings:read']}>
+            <EquipmentCategoriesPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/rental-pricing"
+        element={
+          <ProtectedShell permissions={['admin:settings:read']}>
+            <RentalPricingPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/admin/group-pricing"
+        element={
+          <ProtectedShell permissions={['admin:settings:read']}>
+            <GroupPricingPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
         path="/admin/settings"
         element={
           <ProtectedShell permissions={['admin:settings:read']}>
@@ -207,6 +301,14 @@ export function AppRoutes() {
         }
       />
       <Route
+        path="/finance/khata/:farmerId"
+        element={
+          <ProtectedShell permissions={['finance:khata:read']}>
+            <FarmerStatementPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
         path="/finance/receivables"
         element={
           <ProtectedShell permissions={['finance:khata:read']}>
@@ -239,6 +341,22 @@ export function AppRoutes() {
         }
       />
       <Route
+        path="/finance/loans/:id"
+        element={
+          <ProtectedShell permissions={['finance:loans:read']}>
+            <LoansPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/finance/emi"
+        element={
+          <ProtectedShell permissions={['finance:loans:read']}>
+            <EmiSchedulePage />
+          </ProtectedShell>
+        }
+      />
+      <Route
         path="/finance/subsidies"
         element={
           <ProtectedShell permissions={['finance:subsidies:read']}>
@@ -254,8 +372,32 @@ export function AppRoutes() {
           </ProtectedShell>
         }
       />
+      <Route
+        path="/finance/refunds"
+        element={
+          <ProtectedShell permissions={['finance:deposits:read']}>
+            <RefundsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/finance/reconciliation"
+        element={
+          <ProtectedShell permissions={['finance:dashboard:read']}>
+            <ReconciliationPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/finance/reports"
+        element={
+          <ProtectedShell permissions={['reports:read']}>
+            <ReportsPage />
+          </ProtectedShell>
+        }
+      />
 
-      {/* Reports & Notifications */}
+      {/* Reports, Notifications & Profile */}
       <Route
         path="/reports"
         element={
@@ -269,6 +411,14 @@ export function AppRoutes() {
         element={
           <ProtectedShell permissions={['notifications:read']}>
             <NotificationsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/profile"
+        element={
+          <ProtectedShell>
+            <ProfilePage />
           </ProtectedShell>
         }
       />
@@ -299,6 +449,14 @@ export function AppRoutes() {
         }
       />
       <Route
+        path="/operator/jobs/:id/inspection"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobInspectionPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
         path="/operator/jobs/:id/execute"
         element={
           <ProtectedShell permissions={['operator:jobs:execute']}>
@@ -308,41 +466,33 @@ export function AppRoutes() {
       />
       <Route
         path="/operator/jobs/:id/measurements"
-        element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobMeasurementsPage />
-          </ProtectedShell>
-        }
+        element={<Navigate to="../execute?step=finish" relative="path" replace />}
       />
       <Route
         path="/operator/jobs/:id/downtime"
-        element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobDowntimePage />
-          </ProtectedShell>
-        }
+        element={<Navigate to="../execute?step=pause" relative="path" replace />}
       />
       <Route
         path="/operator/jobs/:id/verification"
         element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
+          <ProtectedShell roles={['OPERATOR', 'FLEET_MANAGER', 'SUPER_ADMIN']}>
             <OperatorJobVerificationPage />
           </ProtectedShell>
         }
       />
       <Route
         path="/operator/jobs/:id/fuel"
-        element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobFuelPage />
-          </ProtectedShell>
-        }
+        element={<Navigate to="../execute?step=pause&reason=FUEL_REFILL" relative="path" replace />}
       />
       <Route
         path="/operator/jobs/:id/breakdown"
+        element={<Navigate to="../execute?step=pause&reason=EQUIPMENT_BREAKDOWN" relative="path" replace />}
+      />
+      <Route
+        path="/operator/jobs/:id/history"
         element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobBreakdownPage />
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorJobHistoryPage />
           </ProtectedShell>
         }
       />
@@ -351,6 +501,22 @@ export function AppRoutes() {
         element={
           <ProtectedShell permissions={['operator:jobs:read']}>
             <OperatorHistoryPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/work-hours"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorWorkHoursPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/notifications"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorNotificationsPage />
           </ProtectedShell>
         }
       />

@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { MessageCircle, BookOpen, Wallet, AlertTriangle, IndianRupee, Printer } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { MessageCircle, BookOpen, Wallet, AlertTriangle, IndianRupee, Printer, Send } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { hasPermission } from '../../config/navigation.js';
 import {
   PageHeader,
   StatCard,
@@ -18,7 +21,10 @@ import {
 import { extractErrorMessage, formatDateIST, formatINR, formatINRPrecise } from '../../utils/format.js';
 
 export default function KhataPage() {
+  const { user } = useAuth();
   const toast = useToast();
+  const navigate = useNavigate();
+  const canSendReminders = hasPermission(user, ['notifications:send']);
   const [search, setSearch] = useState('');
   const [onlyOutstanding, setOnlyOutstanding] = useState(false);
   const [selectedFarmerId, setSelectedFarmerId] = useState(null);
@@ -48,13 +54,29 @@ export default function KhataPage() {
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
+  const scheduledMut = useMutation({
+    mutationFn: () => unwrap(api.post('/finance/khata/reminders/run-scheduled')),
+    onSuccess: (res) => {
+      toast.success(`Scheduled reminders evaluated: ${res.sentCount} sent, ${res.skippedCount} skipped`);
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
   const summary = query.data?.summary || {};
 
   return (
     <div>
+      <div className={selectedFarmerId ? 'no-print' : ''}>
       <PageHeader
         title="Digital Khata"
         subtitle="Farmer-wise financial ledger, harvest credit history, outstanding balances, and Hindi payment reminders"
+        actions={
+          canSendReminders ? (
+            <Button variant="outline" icon={Send} loading={scheduledMut.isPending} onClick={() => scheduledMut.mutate()}>
+              Run Scheduled Reminders
+            </Button>
+          ) : null
+        }
       />
 
       <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -120,18 +142,22 @@ export default function KhataPage() {
               align: 'right',
               render: (r) =>
                 r.outstandingBalance > 0 ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon={MessageCircle}
-                    loading={remindMut.isPending && remindMut.variables === r.farmerId}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      remindMut.mutate(r.farmerId);
-                    }}
-                  >
-                    Hindi Alert
-                  </Button>
+                  canSendReminders ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={MessageCircle}
+                      loading={remindMut.isPending && remindMut.variables === r.farmerId}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        remindMut.mutate(r.farmerId);
+                      }}
+                    >
+                      Hindi Alert
+                    </Button>
+                  ) : (
+                    <StatusBadge status="PENDING" label="Due" tone="warning" />
+                  )
                 ) : (
                   <StatusBadge status="PAID" label="Settled" />
                 ),
@@ -139,6 +165,7 @@ export default function KhataPage() {
           ]}
         />
       )}
+      </div>
 
       <Drawer
         open={Boolean(selectedFarmerId)}
@@ -158,14 +185,21 @@ export default function KhataPage() {
                 <p className="text-[22px] font-semibold text-ink">{formatINRPrecise(ledgerQuery.data.currentBalance)}</p>
               </div>
               <div className="flex gap-2 no-print">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate(`/finance/khata/${encodeURIComponent(ledgerQuery.data.farmerId)}`)}
+                >
+                  Full Statement
+                </Button>
                 <Button variant="outline" size="sm" icon={Printer} onClick={() => window.print()}>
                   Print Statement
                 </Button>
-                {ledgerQuery.data.currentBalance > 0 && (
+                {canSendReminders && ledgerQuery.data.currentBalance > 0 && (
                   <Button
                     size="sm"
                     icon={MessageCircle}
-                    loading={remindMut.isPending}
+                    loading={remindMut.isPending && remindMut.variables === ledgerQuery.data.farmerId}
                     onClick={() => remindMut.mutate(ledgerQuery.data.farmerId)}
                   >
                     Send Hindi Reminder

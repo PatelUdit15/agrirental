@@ -26,14 +26,24 @@ const storage = multer.diskStorage({
   },
 });
 
+const fileFilter = (_req, file, cb) => {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (!ALLOWED_MIME.has(file.mimetype) || !ALLOWED_EXT.has(ext)) {
+    return cb(Errors.badRequest('Only PDF, PNG, JPG, JPEG, and WEBP files up to 5 MB are allowed', 'INVALID_FILE_TYPE'));
+  }
+  return cb(null, true);
+};
+
+// Kept disk-based for backwards compatibility with existing Finance/Inventory routes
 export const uploadSingleDocument = multer({
   storage,
   limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    if (!ALLOWED_MIME.has(file.mimetype) || !ALLOWED_EXT.has(ext)) {
-      return cb(Errors.badRequest('Only PDF, PNG, JPG, JPEG, and WEBP files up to 5 MB are allowed', 'INVALID_FILE_TYPE'));
-    }
-    return cb(null, true);
-  },
+  fileFilter,
+}).single('file');
+
+// Memory storage for direct streaming to Cloudinary (with safe local fallback in controllers)
+export const uploadSingleMediaMemory = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter,
 }).single('file');

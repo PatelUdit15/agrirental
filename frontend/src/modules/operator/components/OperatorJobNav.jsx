@@ -3,12 +3,10 @@ import { NavLink } from 'react-router-dom';
 
 const TABS = [
   { key: 'overview', label: 'Details', suffix: '' },
+  { key: 'inspection', label: 'Inspection', suffix: '/inspection' },
   { key: 'execute', label: 'Execute', suffix: '/execute' },
-  { key: 'measurements', label: 'Meters & Area', suffix: '/measurements' },
-  { key: 'downtime', label: 'Downtime', suffix: '/downtime' },
-  { key: 'verification', label: 'Verify (हिंदी)', suffix: '/verification' },
-  { key: 'fuel', label: 'Fuel', suffix: '/fuel' },
-  { key: 'breakdown', label: 'Breakdown', suffix: '/breakdown' },
+  { key: 'verification', label: 'Verify', suffix: '/verification' },
+  { key: 'history', label: 'Timeline', suffix: '/history' },
 ];
 
 export function OperatorJobNav({ jobId }) {

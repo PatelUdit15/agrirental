@@ -40,8 +40,11 @@ export default function ReceivablesPage() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard title="Total Receivable" value={formatINR(data.totalReceivable)} icon={Wallet} tone="info" />
             <StatCard title="Total Overdue" value={formatINR(data.totalOverdue)} icon={AlertTriangle} tone="danger" />
+            <StatCard title="Not Yet Due" value={formatINR(data.aging?.current)} icon={Clock} tone="success" />
             <StatCard title="1–30 Days Overdue" value={formatINR(data.aging?.days1to30)} icon={Clock} tone="warning" />
-            <StatCard title="31+ Days Overdue" value={formatINR((data.aging?.days31to60 || 0) + (data.aging?.days60Plus || 0))} icon={AlertTriangle} tone="danger" />
+            <StatCard title="31–60 Days Overdue" value={formatINR(data.aging?.days31to60)} icon={AlertTriangle} tone="warning" />
+            <StatCard title="61–90 Days Overdue" value={formatINR(data.aging?.days61to90)} icon={AlertTriangle} tone="danger" />
+            <StatCard title="90+ Days Overdue" value={formatINR(data.aging?.days90Plus)} icon={AlertTriangle} tone="danger" />
           </div>
 
           <ChartCard title="Outstanding Dues by Village" subtitle="Ranked highest outstanding first">
@@ -73,8 +76,10 @@ export default function ReceivablesPage() {
                 { key: 'villageName', label: 'Village' },
                 { key: 'farmerCount', label: 'Farmers', align: 'right' },
                 { key: 'openInvoiceCount', label: 'Open Invoices', align: 'right' },
+                { key: 'upcomingDueAmount', label: 'Upcoming Due', align: 'right', render: (r) => formatINR(r.upcomingDueAmount) },
                 { key: 'outstandingAmount', label: 'Outstanding', align: 'right', render: (r) => formatINR(r.outstandingAmount) },
                 { key: 'overdueAmount', label: 'Overdue', align: 'right', render: (r) => formatINR(r.overdueAmount) },
+                { key: 'lastCollectionDate', label: 'Last Collection', render: (r) => formatDateIST(r.lastCollectionDate) },
               ]}
             />
           </div>
@@ -91,6 +96,23 @@ export default function ReceivablesPage() {
                 { key: 'dueDate', label: 'Due Date', render: (r) => formatDateIST(r.dueDate) },
                 { key: 'outstandingAmount', label: 'Balance', align: 'right', render: (r) => formatINR(r.outstandingAmount) },
                 { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+                {
+                  key: 'khata',
+                  label: '',
+                  align: 'right',
+                  render: (r) => (
+                    <button
+                      type="button"
+                      className="text-[12px] font-medium text-primary hover:underline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/finance/khata/${encodeURIComponent(r.farmerId)}`);
+                      }}
+                    >
+                      Khata →
+                    </button>
+                  ),
+                },
               ]}
             />
           </div>

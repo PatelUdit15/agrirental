@@ -323,7 +323,7 @@ describe('Dharti ERP — Phase 2 Advanced Finance & Live Integration Suite', () 
         simulateFailure: true,
       },
     });
-    assert.equal(failRes.status, 201);
+    assert.equal(failRes.status, 202);
     const ntfId = failRes.body.data.id;
     cleanup.notificationIds.push(ntfId);
     assert.equal(failRes.body.data.status, 'FAILED');

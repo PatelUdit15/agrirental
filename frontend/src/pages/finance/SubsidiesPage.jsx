@@ -16,7 +16,28 @@ import {
   FileUpload,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINR, todayIstIso } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINR, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
+
+const getInitialCreateForm = () => ({
+  schemeName: 'Harvester Capital Subsidy Claim',
+  equipmentCodeSnapshot: 'CH-002',
+  equipmentNameSnapshot: 'Combine Harvester',
+  purchaseAmount: '',
+  eligiblePurchaseAmount: '',
+  subsidyPercentage: '40',
+  applicationDate: todayIstIso(),
+  governmentRef: '',
+  remarks: '',
+});
+
+const getInitialStatusForm = () => ({
+  status: 'SUBMITTED',
+  governmentRef: '',
+  approvedAmount: '',
+  receivedAmount: '',
+  receivedDate: todayIstIso(),
+  remarks: '',
+});
 
 const NEXT_STATUS_OPTIONS = {
   DRAFT: ['SUBMITTED', 'REJECTED'],
@@ -34,26 +55,26 @@ export default function SubsidiesPage() {
   const qc = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [statusTarget, setStatusTarget] = useState(null);
-  const [statusForm, setStatusForm] = useState({
-    status: 'SUBMITTED',
-    governmentRef: '',
-    approvedAmount: '',
-    receivedAmount: '',
-    receivedDate: todayIstIso(),
-    remarks: '',
-  });
+  const [statusForm, setStatusForm] = useState(getInitialStatusForm);
+  const [form, setForm] = useState(getInitialCreateForm);
 
-  const [form, setForm] = useState({
-    schemeName: 'Harvester Capital Subsidy Claim',
-    equipmentCodeSnapshot: 'CH-002',
-    equipmentNameSnapshot: 'Combine Harvester',
-    purchaseAmount: '',
-    eligiblePurchaseAmount: '',
-    subsidyPercentage: '40',
-    applicationDate: todayIstIso(),
-    governmentRef: '',
-    remarks: '',
-  });
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setForm(getInitialCreateForm());
+  };
+
+  const closeStatusModal = () => {
+    setStatusTarget(null);
+    setStatusForm(getInitialStatusForm());
+  };
+
+  const invalidateSubsidies = () => {
+    qc.invalidateQueries({ queryKey: ['subsidies'] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['accountant-dashboard'] });
+    qc.invalidateQueries({ queryKey: ['owner-summary'] });
+    qc.invalidateQueries({ queryKey: ['reconciliation'] });
+  };
 
   const query = useQuery({
     queryKey: ['subsidies'],
@@ -64,9 +85,8 @@ export default function SubsidiesPage() {
     mutationFn: (payload) => unwrap(api.post('/finance/subsidies', payload)),
     onSuccess: () => {
       toast.success('Subsidy claim saved (expected amount excluded from collected cash)');
-      setCreateOpen(false);
-      qc.invalidateQueries({ queryKey: ['subsidies'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      closeCreateModal();
+      invalidateSubsidies();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -75,9 +95,8 @@ export default function SubsidiesPage() {
     mutationFn: ({ id, payload }) => unwrap(api.patch(`/finance/subsidies/${id}/status`, payload)),
     onSuccess: () => {
       toast.success('Subsidy claim status updated');
-      setStatusTarget(null);
-      qc.invalidateQueries({ queryKey: ['subsidies'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      closeStatusModal();
+      invalidateSubsidies();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -86,9 +105,14 @@ export default function SubsidiesPage() {
     try {
       const fd = new FormData();
       fd.append('file', file);
-      await api.post(`/finance/subsidies/${claimId}/documents`, fd, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+      const updated = await unwrap(
+        api.post(`/finance/subsidies/${claimId}/documents`, fd, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        })
+      );
+      if (updated) {
+        setStatusTarget((prev) => (prev && prev.id === claimId ? { ...prev, ...updated } : prev));
+      }
       toast.success('Supporting document uploaded');
       qc.invalidateQueries({ queryKey: ['subsidies'] });
     } catch (err) {
@@ -186,24 +210,29 @@ export default function SubsidiesPage() {
       {/* Create Claim Modal */}
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         title="New Subsidy Claim"
         description="Percentage is configurable; actual eligibility rules must be verified against current government policy before production."
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={closeCreateModal} disabled={createMut.isPending}>Cancel</Button>
             <Button
               loading={createMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const applicationDateIso = safeIsoFromDateInput(form.applicationDate);
+                if (!applicationDateIso) {
+                  toast.error('Please select a valid application date');
+                  return;
+                }
                 createMut.mutate({
                   ...form,
                   purchaseAmount: Number(form.purchaseAmount),
                   eligiblePurchaseAmount: Number(form.eligiblePurchaseAmount),
                   subsidyPercentage: Number(form.subsidyPercentage),
-                  applicationDate: new Date(form.applicationDate).toISOString(),
-                })
-              }
+                  applicationDate: applicationDateIso,
+                });
+              }}
             >
               Create Claim
             </Button>
@@ -228,34 +257,37 @@ export default function SubsidiesPage() {
       {/* Update Status & Upload Doc Modal */}
       <Modal
         open={Boolean(statusTarget)}
-        onClose={() => setStatusTarget(null)}
+        onClose={closeStatusModal}
         title={`Manage Claim ${statusTarget?.claimNumber || ''}`}
         description={`Current status: ${statusTarget?.status}. Supporting docs attached: ${Array.isArray(statusTarget?.supportingDocs) ? statusTarget.supportingDocs.length : 0}.`}
         size="md"
         footer={
           <>
-            <Button variant="outline" onClick={() => setStatusTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={closeStatusModal} disabled={statusMut.isPending}>Cancel</Button>
             <Button
               loading={statusMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                const isReceipt = statusForm.status === 'RECEIVED' || statusForm.status === 'PARTIALLY_RECEIVED';
+                let receivedDateIso = null;
+                if (isReceipt) {
+                  receivedDateIso = safeIsoFromDateInput(statusForm.receivedDate);
+                  if (!receivedDateIso) {
+                    toast.error('Please select a valid received date');
+                    return;
+                  }
+                }
                 statusMut.mutate({
                   id: statusTarget.id,
                   payload: {
                     status: statusForm.status,
                     governmentRef: statusForm.governmentRef || null,
                     approvedAmount: statusForm.approvedAmount ? Number(statusForm.approvedAmount) : null,
-                    receivedAmount:
-                      statusForm.status === 'RECEIVED' || statusForm.status === 'PARTIALLY_RECEIVED'
-                        ? Number(statusForm.receivedAmount)
-                        : null,
-                    receivedDate:
-                      statusForm.status === 'RECEIVED' || statusForm.status === 'PARTIALLY_RECEIVED'
-                        ? new Date(statusForm.receivedDate).toISOString()
-                        : null,
+                    receivedAmount: isReceipt ? Number(statusForm.receivedAmount) : null,
+                    receivedDate: receivedDateIso,
                     remarks: statusForm.remarks || null,
                   },
-                })
-              }
+                });
+              }}
             >
               Update Status
             </Button>

@@ -141,6 +141,8 @@ test('6. Concurrent tool checkout prevents double checkout (one 201, one 409) us
     farmerNameSnapshot: liveFarmer.name,
     expectedReturnAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
     conditionGrade: 'GOOD',
+    depositConfirmed: true,
+    securityDeposit: availableTool.securityDeposit != null ? Number(availableTool.securityDeposit) : 1000,
   };
 
   const [r1, r2] = await Promise.all([
@@ -151,15 +153,23 @@ test('6. Concurrent tool checkout prevents double checkout (one 201, one 409) us
   assert.deepEqual([r1.status, r2.status].sort(), [201, 409]);
 
   const created = r1.status === 201 ? r1.json.data : r2.json.data;
-  const retRes = await api(`/tool-rentals/${created.id}/return`, {
-    method: 'POST',
-    body: { conditionGrade: 'DAMAGED', damageFound: true, approvedDamageCharge: 400, approveForReuse: false },
-  });
-  assert.equal(retRes.status, 200);
-  assert.equal(retRes.json.data.equipment.condition, 'UNDER_MAINTENANCE');
-
-  await prisma.toolRental.delete({ where: { id: created.id } });
-  await prisma.equipment.update({ where: { id: availableTool.id }, data: { condition: 'ACTIVE' } });
+  try {
+    const retRes = await api(`/tool-rentals/${created.id}/return`, {
+      method: 'POST',
+      body: {
+        conditionGrade: 'DAMAGED',
+        damageFound: true,
+        approvedDamageCharge: 400,
+        damageApproved: true,
+        approveForReuse: false,
+      },
+    });
+    assert.equal(retRes.status, 200);
+    assert.equal(retRes.json.data.equipment.condition, 'UNDER_MAINTENANCE');
+  } finally {
+    await prisma.toolRental.delete({ where: { id: created.id } }).catch(() => {});
+    await prisma.equipment.update({ where: { id: availableTool.id }, data: { condition: 'ACTIVE' } }).catch(() => {});
+  }
 });
 
 test('7. Negative spare part stock rejected with 409 INSUFFICIENT_STOCK', async () => {
@@ -196,12 +206,18 @@ test('9. Duplicate fuel log deduplicated, decreasing meter blocked, unsafe repai
   const tr = eqRes.json.data.items.find((e) => e.equipmentCode === 'EQ-TR-002');
   const key = `merge-fuel-${crypto.randomUUID()}`;
   const f1 = await api('/fuel-logs', { method: 'POST', body: { equipmentId: tr.id, litres: 10, unitPrice: 90, idempotencyKey: key } });
-  const f2 = await api('/fuel-logs', { method: 'POST', body: { equipmentId: tr.id, litres: 10, unitPrice: 90, idempotencyKey: key } });
-  assert.equal(f1.status, 201);
-  assert.equal(f2.status, 200);
-  assert.equal(f2.json.data.deduplicated, true);
-  await prisma.expense.deleteMany({ where: { sourceModule: 'ROHIT_FUEL', sourceRecordId: f1.json.data.fuelLog.id } });
-  await prisma.fuelLog.delete({ where: { id: f1.json.data.fuelLog.id } });
+  const createdFuelId = f1.json?.data?.fuelLog?.id;
+  try {
+    const f2 = await api('/fuel-logs', { method: 'POST', body: { equipmentId: tr.id, litres: 10, unitPrice: 90, idempotencyKey: key } });
+    assert.equal(f1.status, 201);
+    assert.equal(f2.status, 200);
+    assert.equal(f2.json.data.deduplicated, true);
+  } finally {
+    if (createdFuelId) {
+      await prisma.expense.deleteMany({ where: { sourceModule: 'ROHIT_FUEL', sourceRecordId: createdFuelId } }).catch(() => {});
+      await prisma.fuelLog.delete({ where: { id: createdFuelId } }).catch(() => {});
+    }
+  }
 
   const eqCh = await api('/equipment?search=EQ-CH-001');
   const ch1 = eqCh.json.data.items.find((e) => e.equipmentCode === 'EQ-CH-001');
@@ -210,7 +226,9 @@ test('9. Duplicate fuel log deduplicated, decreasing meter blocked, unsafe repai
   assert.equal(badMeter.json.code, 'METER_READING_DECREASE');
 
   const repRes = await api('/repairs');
-  const badClose = await api(`/repairs/${repRes.json.data[0].id}`, {
+  const targetRepair = repRes.json.data.find((r) => r.repairCode === 'REP-2026-CH01');
+  assert.ok(targetRepair, 'Expected seeded repair REP-2026-CH01');
+  const badClose = await api(`/repairs/${targetRepair.id}`, {
     method: 'PATCH',
     token: adminToken,
     body: { status: 'CLOSED', safetyCheckApproved: true },

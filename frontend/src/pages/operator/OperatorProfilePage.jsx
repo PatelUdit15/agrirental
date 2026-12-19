@@ -53,9 +53,9 @@ export default function OperatorProfilePage() {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <StatCard label="Completed Jobs" value={stats.completedJobs ?? 0} icon={CheckCircle2} tone="success" />
-        <StatCard label="Approved Payable Hours" value={`${stats.totalApprovedPayableHours ?? '0.000'} hrs`} icon={Clock} tone="info" />
-        <StatCard label="Recorded Engine Hours" value={`${stats.totalEngineHours ?? '0.000'} hrs`} icon={Clock} />
+        <StatCard title="Completed Jobs" value={stats.completedJobs ?? 0} icon={CheckCircle2} tone="success" />
+        <StatCard title="Approved Payable Hours" value={`${stats.totalApprovedPayableHours ?? '0.000'} hrs`} icon={Clock} tone="info" />
+        <StatCard title="Recorded Engine Hours" value={`${stats.totalEngineHours ?? '0.000'} hrs`} icon={Clock} />
       </div>
 
       <div className="rounded-card border border-border bg-card p-card space-y-3">

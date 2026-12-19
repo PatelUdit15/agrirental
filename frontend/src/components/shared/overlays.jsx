@@ -61,9 +61,9 @@ export function Modal({ open, onClose, title, description, children, footer, siz
 export function Drawer({ open, onClose, title, subtitle, children, widthClass = 'max-w-2xl' }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      <div className="fixed inset-0 bg-ink/40" onClick={onClose} />
-      <div className={`relative z-10 flex h-full w-full flex-col bg-card shadow-xl ${widthClass}`}>
+    <div className="fixed inset-0 z-50 flex justify-end print-drawer-overlay">
+      <div className="fixed inset-0 bg-ink/40 print-drawer-backdrop" onClick={onClose} />
+      <div className={`relative z-10 flex h-full w-full flex-col bg-card shadow-xl print-drawer-panel ${widthClass}`}>
         <div className="flex items-start justify-between border-b border-border px-5 py-4">
           <div>
             <h2 className="text-[17px] font-semibold text-ink">{title}</h2>
@@ -72,13 +72,13 @@ export function Drawer({ open, onClose, title, subtitle, children, widthClass = 
           <button
             type="button"
             onClick={onClose}
-            className="rounded-btn p-1 text-muted hover:bg-app-bg hover:text-ink"
+            className="rounded-btn p-1 text-muted hover:bg-app-bg hover:text-ink no-print"
             aria-label="Close drawer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="flex-1 overflow-y-auto p-5 print-drawer-body">{children}</div>
       </div>
     </div>
   );

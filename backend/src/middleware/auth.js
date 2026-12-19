@@ -4,22 +4,12 @@ import { prisma } from '../config/db.js';
 import { Errors } from '../shared/AppError.js';
 import { asyncHandler } from '../shared/codeGen.js';
 
-export const authenticate = asyncHandler(async (req, _res, next) => {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  if (!token) {
-    throw Errors.unauthorized('Access token is missing', 'TOKEN_MISSING');
-  }
-
-  let payload;
-  try {
-    payload = jwt.verify(token, env.JWT_ACCESS_SECRET);
-  } catch (err) {
-    if (err.name === 'TokenExpiredError') {
-      throw Errors.unauthorized('Access token has expired', 'TOKEN_EXPIRED');
-    }
-    throw Errors.unauthorized('Invalid access token', 'TOKEN_INVALID');
+async function loadAuthenticatedUser(token) {
+  const payload = jwt.verify(token, env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+  if (!payload || typeof payload.sub !== 'string' || !UUID_RE.test(payload.sub)) {
+    throw Errors.unauthorized('Invalid access token subject', 'TOKEN_INVALID');
   }
 
   const user = await prisma.user.findUnique({
@@ -39,8 +29,7 @@ export const authenticate = asyncHandler(async (req, _res, next) => {
     throw Errors.unauthorized('User account is inactive or no longer exists', 'ACCOUNT_INACTIVE');
   }
 
-  const permissions = user.role.permissions.map((rp) => rp.permission.code);
-  req.user = {
+  return {
     id: user.id,
     employeeCode: user.employeeCode,
     name: user.name,
@@ -49,10 +38,44 @@ export const authenticate = asyncHandler(async (req, _res, next) => {
     role: user.role.code,
     roleName: user.role.name,
     roleId: user.roleId,
-    permissions,
+    permissions: user.role.permissions.map((rp) => rp.permission.code),
     isActive: user.isActive,
     mustChangePassword: user.mustChangePassword,
   };
+}
+
+export const authenticate = asyncHandler(async (req, _res, next) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+
+  if (!token) {
+    throw Errors.unauthorized('Access token is missing', 'TOKEN_MISSING');
+  }
+
+  try {
+    req.user = await loadAuthenticatedUser(token);
+  } catch (err) {
+    if (err.name === 'TokenExpiredError') {
+      throw Errors.unauthorized('Access token has expired', 'TOKEN_EXPIRED');
+    }
+    if (err.statusCode) {
+      throw err;
+    }
+    throw Errors.unauthorized('Invalid access token', 'TOKEN_INVALID');
+  }
 
   next();
 });
+
+export async function optionalAuthenticate(req, _res, next) {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!token) return next();
+
+  try {
+    req.user = await loadAuthenticatedUser(token);
+  } catch {
+    // Allow logout or public-safe optional endpoints to continue even if access token expired
+  }
+  return next();
+}

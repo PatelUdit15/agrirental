@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, getAccessToken, setAccessToken, setAuthFailureHandler } from '../services/api.js';
 
 const AuthContext = createContext(null);
+let pendingRefreshPromise = null;
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -24,9 +25,14 @@ export function AuthProvider({ children }) {
     async function hydrate() {
       const existingToken = getAccessToken();
       if (!existingToken) {
-        // Attempt silent cookie-based refresh on reload
+        // Attempt silent cookie-based refresh on reload (deduplicated across StrictMode double-mount)
         try {
-          const res = await api.post('/auth/refresh', {});
+          if (!pendingRefreshPromise) {
+            pendingRefreshPromise = api.post('/auth/refresh', {}).finally(() => {
+              pendingRefreshPromise = null;
+            });
+          }
+          const res = await pendingRefreshPromise;
           const data = res.data?.data;
           if (mounted && data?.accessToken) {
             setAccessToken(data.accessToken);
