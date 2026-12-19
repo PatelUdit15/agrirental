@@ -6,6 +6,7 @@ import { generateBusinessCode } from '../../../shared/codeGen.js';
 import { ZERO, roundMoney, roundQty, moneyNum } from '../../../shared/decimal.js';
 import { parsePagination, buildPaginationMeta } from '../../../shared/apiResponse.js';
 import { recordAuditLog } from '../../../middleware/audit.js';
+import { isoDateString, isValidDateString } from '../../../shared/validators.js';
 
 export const createExpenseSchema = z.object({
   category: z.enum(ALL_EXPENSE_CATEGORIES),
@@ -20,7 +21,7 @@ export const createExpenseSchema = z.object({
   jobId: z.string().trim().optional().nullable(),
   vendorName: z.string().trim().max(150).optional().nullable(),
   billNumber: z.string().trim().max(80).optional().nullable(),
-  expenseDate: z.string().min(1, 'Expense date is required'),
+  expenseDate: isoDateString,
   sourceModule: z
     .enum(['MANUAL', 'ROHIT_FUEL', 'ROHIT_MAINTENANCE', 'ROHIT_SPARES', 'PAYROLL', 'LOAN_EMI'])
     .optional()
@@ -176,8 +177,14 @@ export async function listExpenses(query = {}) {
   }
   if (query.startDate || query.endDate) {
     where.expenseDate = {};
-    if (query.startDate) where.expenseDate.gte = new Date(query.startDate);
-    if (query.endDate) where.expenseDate.lte = new Date(query.endDate);
+    if (query.startDate) {
+      if (!isValidDateString(query.startDate)) throw Errors.badRequest('Invalid startDate filter', 'INVALID_DATE_FILTER');
+      where.expenseDate.gte = new Date(query.startDate);
+    }
+    if (query.endDate) {
+      if (!isValidDateString(query.endDate)) throw Errors.badRequest('Invalid endDate filter', 'INVALID_DATE_FILTER');
+      where.expenseDate.lte = new Date(query.endDate);
+    }
   }
 
   const [items, total, opAgg, capAgg] = await Promise.all([
@@ -209,11 +216,12 @@ export async function listExpenses(query = {}) {
 }
 
 export async function voidExpense({ id, reason, req }) {
-  const existing = await prisma.expense.findUnique({ where: { id } });
-  if (!existing) throw Errors.notFound('Expense not found');
-  if (existing.status === 'VOIDED') throw Errors.unprocessable('Expense is already voided');
-
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "expenses" WHERE id = ${id}::uuid FOR UPDATE`;
+    const existing = await tx.expense.findUnique({ where: { id } });
+    if (!existing) throw Errors.notFound('Expense not found');
+    if (existing.status === 'VOIDED') throw Errors.unprocessable('Expense is already voided');
+
     const updated = await tx.expense.update({
       where: { id },
       data: { status: 'VOIDED', voidedAt: new Date(), voidReason: reason },
@@ -249,4 +257,34 @@ export async function voidExpense({ id, reason, req }) {
 
     return updated;
   });
+}
+
+export async function attachExpenseDocument({ id, file, req }) {
+  const existing = await prisma.expense.findUnique({ where: { id } });
+  if (!existing) throw Errors.notFound('Expense not found');
+
+  const docs = Array.isArray(existing.supportingDocs) ? [...existing.supportingDocs] : [];
+  docs.push({
+    originalName: file.originalname,
+    storedName: file.filename,
+    mimeType: file.mimetype,
+    sizeBytes: file.size,
+    uploadedAt: new Date().toISOString(),
+    uploadedBy: req.user.email,
+  });
+
+  const updated = await prisma.expense.update({
+    where: { id },
+    data: { supportingDocs: docs, receiptUrl: existing.receiptUrl || `/uploads/${file.filename}` },
+  });
+
+  await recordAuditLog({
+    req,
+    action: 'EXPENSE_DOCUMENT_UPLOADED',
+    entityType: 'Expense',
+    entityId: id,
+    afterData: { originalName: file.originalname },
+  });
+
+  return updated;
 }

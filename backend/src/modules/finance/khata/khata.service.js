@@ -2,10 +2,11 @@ import { prisma } from '../../../config/db.js';
 import { ZERO, roundMoney, moneyNum } from '../../../shared/decimal.js';
 import { sendNotification } from '../../notifications/notifications.service.js';
 import { recordAuditLog } from '../../../middleware/audit.js';
+import { getUpstreamFarmerDirectory } from '../../integrations/upstreamAdapter.js';
 
 export async function listFarmerKhata(query = {}) {
   const now = new Date();
-  const [invoices, payments] = await Promise.all([
+  const [invoices, payments, farmerDir] = await Promise.all([
     prisma.invoice.findMany({
       where: { status: { not: 'CANCELLED' } },
       orderBy: { issuedAt: 'asc' },
@@ -14,17 +15,20 @@ export async function listFarmerKhata(query = {}) {
       where: { status: 'CONFIRMED' },
       orderBy: { collectedAt: 'desc' },
     }),
+    getUpstreamFarmerDirectory(),
   ]);
 
   const map = new Map();
 
   const ensureFarmer = (farmerId, name, villageId, villageName) => {
     if (!map.has(farmerId)) {
+      const upstream = farmerDir.get(farmerId);
       map.set(farmerId, {
         farmerId,
-        farmerName: name || farmerId,
+        farmerName: name || upstream?.fullName || farmerId,
+        phone: upstream?.phone || null,
         villageId: villageId || null,
-        villageName: villageName || 'Unassigned',
+        villageName: villageName || upstream?.villageName || 'Unassigned',
         totalInvoiced: ZERO,
         totalPaid: ZERO,
         outstandingBalance: ZERO,
@@ -71,15 +75,22 @@ export async function listFarmerKhata(query = {}) {
     }
   }
 
-  let items = Array.from(map.values()).map((f) => ({
-    ...f,
-    totalInvoiced: moneyNum(f.totalInvoiced),
-    totalPaid: moneyNum(f.totalPaid),
-    // Authoritative outstanding balance = max(0, totalInvoiced - totalPaid) or invoice outstanding sum
-    outstandingBalance: moneyNum(f.outstandingBalance),
-    overdueAmount: moneyNum(f.overdueAmount),
-    lastPaymentAmount: f.lastPaymentAmount ? moneyNum(f.lastPaymentAmount) : null,
-  }));
+  let items = Array.from(map.values()).map((f) => {
+    const out = moneyNum(f.outstandingBalance);
+    const paid = moneyNum(f.totalPaid);
+    const overdue = moneyNum(f.overdueAmount);
+    const paymentStatus = out <= 0 ? 'PAID' : paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
+    return {
+      ...f,
+      totalInvoiced: moneyNum(f.totalInvoiced),
+      totalPaid: paid,
+      outstandingBalance: out,
+      overdueAmount: overdue,
+      isOverdue: overdue > 0,
+      paymentStatus,
+      lastPaymentAmount: f.lastPaymentAmount ? moneyNum(f.lastPaymentAmount) : null,
+    };
+  });
 
   if (query.search) {
     const s = query.search.toLowerCase();
@@ -115,7 +126,7 @@ export async function listFarmerKhata(query = {}) {
 }
 
 export async function getFarmerLedger(farmerId) {
-  const [txns, invoices, payments] = await Promise.all([
+  const [txns, invoices, payments, reminderHistory, farmerDir] = await Promise.all([
     prisma.financialTransaction.findMany({
       where: { farmerId, affectsFarmerLedger: true },
       orderBy: [{ occurredAt: 'asc' }, { createdAt: 'asc' }],
@@ -128,6 +139,17 @@ export async function getFarmerLedger(farmerId) {
       where: { farmerId },
       orderBy: { collectedAt: 'desc' },
     }),
+    prisma.notification.findMany({
+      where: {
+        OR: [
+          { recipientId: farmerId },
+          { sourceEntityType: 'Farmer', sourceEntityId: farmerId },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+    }),
+    getUpstreamFarmerDirectory(),
   ]);
 
   let runningBalance = ZERO;
@@ -153,17 +175,20 @@ export async function getFarmerLedger(farmerId) {
   });
 
   const farmerMeta = invoices[0] || payments[0] || null;
+  const upstreamFarmer = farmerDir.get(farmerId);
   const creditHistory = payments.filter((p) => p.method === 'CREDIT_HARVEST');
 
   return {
     farmerId,
-    farmerName: farmerMeta?.farmerNameSnapshot || farmerId,
-    villageName: farmerMeta?.villageNameSnapshot || 'Unassigned',
+    farmerName: farmerMeta?.farmerNameSnapshot || upstreamFarmer?.fullName || farmerId,
+    phone: upstreamFarmer?.phone || null,
+    villageName: farmerMeta?.villageNameSnapshot || upstreamFarmer?.villageName || 'Unassigned',
     currentBalance: moneyNum(runningBalance),
     ledger,
     invoices,
     creditHistory,
     payments,
+    reminderHistory,
   };
 }
 

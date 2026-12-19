@@ -20,9 +20,11 @@ import { extractErrorMessage, formatDateIST, formatINR, todayIstIso } from '../.
 
 const NEXT_STATUS_OPTIONS = {
   DRAFT: ['SUBMITTED', 'REJECTED'],
-  SUBMITTED: ['UNDER_VERIFICATION', 'APPROVED', 'REJECTED'],
-  UNDER_VERIFICATION: ['APPROVED', 'REJECTED'],
-  APPROVED: ['RECEIVED', 'REJECTED'],
+  SUBMITTED: ['UNDER_REVIEW', 'UNDER_VERIFICATION', 'APPROVED', 'REJECTED'],
+  UNDER_VERIFICATION: ['UNDER_REVIEW', 'APPROVED', 'REJECTED'],
+  UNDER_REVIEW: ['APPROVED', 'REJECTED'],
+  APPROVED: ['PARTIALLY_RECEIVED', 'RECEIVED', 'REJECTED'],
+  PARTIALLY_RECEIVED: ['PARTIALLY_RECEIVED', 'RECEIVED'],
   REJECTED: ['DRAFT'],
   RECEIVED: [],
 };
@@ -147,6 +149,7 @@ export default function SubsidiesPage() {
             { key: 'subsidyPercentage', label: 'Rate', align: 'right', render: (r) => `${Number(r.subsidyPercentage)}%` },
             { key: 'expectedSubsidyAmount', label: 'Expected', align: 'right', render: (r) => formatINR(r.expectedSubsidyAmount) },
             { key: 'receivedAmount', label: 'Received', align: 'right', render: (r) => formatINR(r.receivedAmount) },
+            { key: 'pendingAmount', label: 'Pending', align: 'right', render: (r) => formatINR(r.pendingAmount) },
             { key: 'applicationDate', label: 'Applied', render: (r) => formatDateIST(r.applicationDate) },
             { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
             {
@@ -241,8 +244,14 @@ export default function SubsidiesPage() {
                     status: statusForm.status,
                     governmentRef: statusForm.governmentRef || null,
                     approvedAmount: statusForm.approvedAmount ? Number(statusForm.approvedAmount) : null,
-                    receivedAmount: statusForm.status === 'RECEIVED' ? Number(statusForm.receivedAmount) : null,
-                    receivedDate: statusForm.status === 'RECEIVED' ? new Date(statusForm.receivedDate).toISOString() : null,
+                    receivedAmount:
+                      statusForm.status === 'RECEIVED' || statusForm.status === 'PARTIALLY_RECEIVED'
+                        ? Number(statusForm.receivedAmount)
+                        : null,
+                    receivedDate:
+                      statusForm.status === 'RECEIVED' || statusForm.status === 'PARTIALLY_RECEIVED'
+                        ? new Date(statusForm.receivedDate).toISOString()
+                        : null,
                     remarks: statusForm.remarks || null,
                   },
                 })
@@ -277,10 +286,10 @@ export default function SubsidiesPage() {
                 onChange={(e) => setStatusForm({ ...statusForm, approvedAmount: e.target.value })}
               />
             )}
-            {statusForm.status === 'RECEIVED' && (
+            {(statusForm.status === 'RECEIVED' || statusForm.status === 'PARTIALLY_RECEIVED') && (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Input
-                  label="Actual Received Amount (₹)"
+                  label="Cumulative Received Amount (₹)"
                   type="number"
                   required
                   value={statusForm.receivedAmount}

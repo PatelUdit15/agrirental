@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { optionalIsoDateString } from '../../../shared/validators.js';
 
 export const invoiceItemInputSchema = z.object({
   sourceType: z.enum(['JOB', 'TOOL_RENTAL', 'ADDITIONAL_CHARGE', 'DISCOUNT', 'ADJUSTMENT']),
@@ -19,7 +20,7 @@ export const invoiceItemInputSchema = z.object({
   attachmentEquipmentName: z.string().trim().optional().nullable(),
   operatorId: z.string().trim().optional().nullable(),
   operatorNameSnapshot: z.string().trim().optional().nullable(),
-  workDate: z.string().optional().nullable(),
+  workDate: optionalIsoDateString,
   isVerifiedWork: z.boolean().optional().default(false),
   verificationRef: z.string().trim().max(120).optional().nullable(),
   rateSnapshot: z.record(z.any()).optional().nullable(),
@@ -37,8 +38,8 @@ export const createInvoiceSchema = z.object({
   invoiceDiscountAmount: z.coerce.number().min(0).optional().default(0),
   applyTax: z.boolean().optional().default(true),
   overrideTaxRate: z.coerce.number().min(0).max(100).optional(),
-  dueDate: z.string().optional().nullable(),
-  expectedMandiDate: z.string().optional().nullable(),
+  dueDate: optionalIsoDateString,
+  expectedMandiDate: optionalIsoDateString,
   notes: z.string().trim().max(1000).optional().nullable(),
   idempotencyKey: z.string().trim().max(120).optional().nullable(),
   securityDepositCollected: z.coerce.number().min(0).optional().default(0),

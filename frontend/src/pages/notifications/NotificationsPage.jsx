@@ -68,7 +68,30 @@ export default function NotificationsPage() {
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
+  const markReadMut = useMutation({
+    mutationFn: (id) => unwrap(api.patch(`/notifications/${id}/read`)),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['notifications'] }),
+  });
+
+  const readAllMut = useMutation({
+    mutationFn: () => unwrap(api.post('/notifications/read-all')),
+    onSuccess: () => {
+      toast.success('All notifications marked as read');
+      qc.invalidateQueries({ queryKey: ['notifications'] });
+    },
+  });
+
+  const retryMut = useMutation({
+    mutationFn: (id) => unwrap(api.post(`/notifications/${id}/retry`)),
+    onSuccess: (ntf) => {
+      toast.success(`Retried ${ntf.code}: ${ntf.status}`);
+      qc.invalidateQueries({ queryKey: ['notifications'] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
   const counts = query.data?.statusCounts || {};
+  const unreadCount = query.data?.unreadCount || 0;
   const templates = templatesQuery.data?.items || [];
 
   return (
@@ -76,10 +99,18 @@ export default function NotificationsPage() {
       <PageHeader
         title="Notifications & Templates"
         subtitle="Shared notification infrastructure for all modules. External SMS/WhatsApp channels honestly show SIMULATED until a live provider is connected."
+        badge={unreadCount > 0 ? <StatusBadge status="PENDING" label={`${unreadCount} unread`} tone="warning" /> : null}
         actions={
-          <Button icon={Send} onClick={() => setSendOpen(true)}>
-            Send Notification
-          </Button>
+          <>
+            {unreadCount > 0 && (
+              <Button variant="outline" loading={readAllMut.isPending} onClick={() => readAllMut.mutate()}>
+                Mark All Read
+              </Button>
+            )}
+            <Button icon={Send} onClick={() => setSendOpen(true)}>
+              Send Notification
+            </Button>
+          </>
         }
       />
 
@@ -121,6 +152,25 @@ export default function NotificationsPage() {
               { key: 'recipientName', label: 'Recipient' },
               { key: 'message', label: 'Message Preview', render: (r) => <span className="block max-w-xs truncate">{r.message}</span> },
               { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+              {
+                key: 'actions',
+                label: 'Actions',
+                align: 'right',
+                render: (r) => (
+                  <div className="inline-flex gap-1.5">
+                    {!r.isRead && (
+                      <Button variant="ghost" size="sm" onClick={() => markReadMut.mutate(r.id)}>
+                        Mark Read
+                      </Button>
+                    )}
+                    {r.status === 'FAILED' && (
+                      <Button variant="secondary" size="sm" onClick={() => retryMut.mutate(r.id)}>
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                ),
+              },
             ]}
           />
           <Pagination

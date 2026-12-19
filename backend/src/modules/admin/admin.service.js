@@ -5,6 +5,7 @@ import { generateBusinessCode } from '../../shared/codeGen.js';
 import { parsePagination, buildPaginationMeta } from '../../shared/apiResponse.js';
 import { recordAuditLog } from '../../middleware/audit.js';
 import { ROLES } from '../../config/constants.js';
+import { isValidDateString } from '../../shared/validators.js';
 
 function sanitizeUser(u) {
   return {
@@ -344,8 +345,14 @@ export async function listAuditLogs(query) {
   }
   if (query.startDate || query.endDate) {
     where.createdAt = {};
-    if (query.startDate) where.createdAt.gte = new Date(query.startDate);
-    if (query.endDate) where.createdAt.lte = new Date(query.endDate);
+    if (query.startDate) {
+      if (!isValidDateString(query.startDate)) throw Errors.badRequest('Invalid startDate filter', 'INVALID_DATE_FILTER');
+      where.createdAt.gte = new Date(query.startDate);
+    }
+    if (query.endDate) {
+      if (!isValidDateString(query.endDate)) throw Errors.badRequest('Invalid endDate filter', 'INVALID_DATE_FILTER');
+      where.createdAt.lte = new Date(query.endDate);
+    }
   }
 
   const [items, total] = await Promise.all([

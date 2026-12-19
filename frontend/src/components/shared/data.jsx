@@ -142,10 +142,11 @@ export function StatCard({ title, value, subtitle, badge, icon: Icon, tone = 'de
   );
 }
 
-// 23. DateRangePicker (supports Today / This Week / This Season / Custom)
+// 23. DateRangePicker (supports Today / This Week / This Month / This Season / Custom)
 const PRESETS = [
   { id: 'today', label: 'Today' },
   { id: 'week', label: 'This Week' },
+  { id: 'month', label: 'This Month' },
   { id: 'season', label: 'This Season' },
   { id: 'custom', label: 'Custom' },
 ];

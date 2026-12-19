@@ -5,6 +5,8 @@ import { ZERO, HUNDRED, toDecimal, roundMoney, roundQty } from '../../../shared/
 import { parsePagination, buildPaginationMeta } from '../../../shared/apiResponse.js';
 import { recordAuditLog } from '../../../middleware/audit.js';
 import { getSettingValue } from '../../admin/admin.service.js';
+import { ROLES } from '../../../config/constants.js';
+import { isValidDateString } from '../../../shared/validators.js';
 
 export function computeInvoiceStatus({ totalAmount, paidAmount, currentStatus }) {
   if (currentStatus === 'CANCELLED') return 'CANCELLED';
@@ -94,6 +96,7 @@ export async function createInvoice({ data, req }) {
   let subtotal = ZERO;
   let additionalChargesTotal = ZERO;
   let lineDiscountsTotal = ZERO;
+  let standaloneDiscountLinesTotal = ZERO;
 
   const computedItems = data.items.map((item) => {
     const qty = roundQty(item.quantity);
@@ -104,6 +107,7 @@ export async function createInvoice({ data, req }) {
     if (item.sourceType === 'DISCOUNT') {
       const disc = gross;
       lineDiscountsTotal = lineDiscountsTotal.plus(disc);
+      standaloneDiscountLinesTotal = standaloneDiscountLinesTotal.plus(disc);
       return {
         ...item,
         qty,
@@ -129,20 +133,32 @@ export async function createInvoice({ data, req }) {
   });
 
   const invoiceDiscount = roundMoney(data.invoiceDiscountAmount || 0);
-  const grossBeforeInvoiceDiscount = roundMoney(subtotal.plus(additionalChargesTotal));
-  if (invoiceDiscount.gt(grossBeforeInvoiceDiscount)) {
-    throw Errors.unprocessable('Invoice discount cannot exceed total billable amount', 'INVALID_DISCOUNT');
+  const grossBeforeDiscounts = roundMoney(subtotal.plus(additionalChargesTotal));
+  const totalInvoiceAndStandaloneDiscounts = roundMoney(invoiceDiscount.plus(standaloneDiscountLinesTotal));
+  if (totalInvoiceAndStandaloneDiscounts.gt(grossBeforeDiscounts)) {
+    throw Errors.unprocessable(
+      'Combined discounts (invoice discount + discount line items) cannot exceed total billable amount',
+      'INVALID_DISCOUNT'
+    );
   }
 
-  const taxableAmount = roundMoney(grossBeforeInvoiceDiscount.minus(invoiceDiscount));
+  const taxableAmount = roundMoney(grossBeforeDiscounts.minus(totalInvoiceAndStandaloneDiscounts));
+
+  // Only SUPER_ADMIN may override the configured GST tax rate per invoice
+  const isTaxOverridden = data.overrideTaxRate !== undefined;
+  if (isTaxOverridden && req.user?.role !== ROLES.SUPER_ADMIN) {
+    throw Errors.forbidden(
+      'Only SUPER_ADMIN may override the configured tax rate on an invoice',
+      'TAX_OVERRIDE_FORBIDDEN'
+    );
+  }
 
   // Resolve tax rate from configurable setting
-  const configuredRate =
-    data.overrideTaxRate !== undefined
-      ? toDecimal(data.overrideTaxRate)
-      : data.applyTax
-      ? toDecimal(taxConfig.agriculturalHireGstRate ?? 0)
-      : ZERO;
+  const configuredRate = isTaxOverridden
+    ? toDecimal(data.overrideTaxRate)
+    : data.applyTax
+    ? toDecimal(taxConfig.agriculturalHireGstRate ?? 0)
+    : ZERO;
 
   const taxAmount = roundMoney(taxableAmount.mul(configuredRate).div(HUNDRED));
   const totalAmount = roundMoney(taxableAmount.plus(taxAmount));
@@ -183,6 +199,8 @@ export async function createInvoice({ data, req }) {
         taxRuleSnapshot: {
           ...taxConfig,
           appliedRatePercent: Number(configuredRate.toString()),
+          taxOverridden: isTaxOverridden,
+          taxOverriddenBy: isTaxOverridden ? req.user.email : null,
           verifiedBeforeProduction: false,
         },
         issuedAt,
@@ -290,6 +308,8 @@ export async function createInvoice({ data, req }) {
         farmerId: invoice.farmerId,
         totalAmount: invoice.totalAmount.toString(),
         taxRate: invoice.taxRate.toString(),
+        taxOverridden: isTaxOverridden,
+        taxOverriddenBy: isTaxOverridden ? req.user.email : null,
         itemCount: invoice.items.length,
         securityDepositRecordedAsLiability: depositAmt.toString(),
       },
@@ -320,8 +340,14 @@ export async function listInvoices(query) {
   }
   if (query.startDate || query.endDate) {
     where.issuedAt = {};
-    if (query.startDate) where.issuedAt.gte = new Date(query.startDate);
-    if (query.endDate) where.issuedAt.lte = new Date(query.endDate);
+    if (query.startDate) {
+      if (!isValidDateString(query.startDate)) throw Errors.badRequest('Invalid startDate filter', 'INVALID_DATE_FILTER');
+      where.issuedAt.gte = new Date(query.startDate);
+    }
+    if (query.endDate) {
+      if (!isValidDateString(query.endDate)) throw Errors.badRequest('Invalid endDate filter', 'INVALID_DATE_FILTER');
+      where.issuedAt.lte = new Date(query.endDate);
+    }
   }
 
   const sortField = ['issuedAt', 'totalAmount', 'outstandingAmount', 'dueDate', 'createdAt'].includes(query.sortBy)
@@ -378,20 +404,23 @@ export async function getInvoiceById(id) {
 }
 
 export async function createInvoiceAdjustment({ id, data, req }) {
-  const original = await prisma.invoice.findUnique({ where: { id } });
-  if (!original) throw Errors.notFound('Original invoice not found');
-  if (original.status === 'CANCELLED') {
-    throw Errors.unprocessable('Cannot adjust a cancelled invoice', 'INVOICE_CANCELLED');
-  }
-
   const adjAmount = roundMoney(data.amount);
   const signedAmount = data.direction === 'CREDIT' ? adjAmount.negated() : adjAmount;
 
-  if (data.direction === 'CREDIT' && adjAmount.gt(roundMoney(original.totalAmount))) {
-    throw Errors.unprocessable('Credit adjustment cannot exceed original invoice total', 'ADJUSTMENT_TOO_LARGE');
-  }
-
   return prisma.$transaction(async (tx) => {
+    // Lock original invoice row to prevent concurrent adjustment/cancellation races
+    await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${id}::uuid FOR UPDATE`;
+
+    const original = await tx.invoice.findUnique({ where: { id } });
+    if (!original) throw Errors.notFound('Original invoice not found');
+    if (original.status === 'CANCELLED') {
+      throw Errors.unprocessable('Cannot adjust a cancelled invoice', 'INVOICE_CANCELLED');
+    }
+
+    if (data.direction === 'CREDIT' && adjAmount.gt(roundMoney(original.totalAmount))) {
+      throw Errors.unprocessable('Credit adjustment cannot exceed original invoice total', 'ADJUSTMENT_TOO_LARGE');
+    }
+
     const adjustmentInvoice = await tx.invoice.create({
       data: {
         invoiceNumber: generateBusinessCode('ADJ'),
@@ -494,22 +523,25 @@ export async function createInvoiceAdjustment({ id, data, req }) {
 }
 
 export async function cancelInvoice({ id, reason, req }) {
-  const invoice = await prisma.invoice.findUnique({
-    where: { id },
-    include: { allocations: { where: { status: 'ACTIVE' } } },
-  });
-  if (!invoice) throw Errors.notFound('Invoice not found');
-  if (invoice.status === 'CANCELLED') {
-    throw Errors.unprocessable('Invoice is already cancelled');
-  }
-  if (invoice.allocations.length > 0 || roundMoney(invoice.paidAmount).gt(ZERO)) {
-    throw Errors.conflict(
-      'Cannot cancel an invoice with active payment allocations. Reverse payments first.',
-      'INVOICE_HAS_PAYMENTS'
-    );
-  }
-
   return prisma.$transaction(async (tx) => {
+    // Lock invoice row before checking allocations / paidAmount
+    await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${id}::uuid FOR UPDATE`;
+
+    const invoice = await tx.invoice.findUnique({
+      where: { id },
+      include: { allocations: { where: { status: 'ACTIVE' } } },
+    });
+    if (!invoice) throw Errors.notFound('Invoice not found');
+    if (invoice.status === 'CANCELLED') {
+      throw Errors.unprocessable('Invoice is already cancelled');
+    }
+    if (invoice.allocations.length > 0 || roundMoney(invoice.paidAmount).gt(ZERO)) {
+      throw Errors.conflict(
+        'Cannot cancel an invoice with active payment allocations. Reverse payments first.',
+        'INVOICE_HAS_PAYMENTS'
+      );
+    }
+
     await tx.invoiceItem.updateMany({
       where: { invoiceId: id },
       data: { isActiveBilling: false },

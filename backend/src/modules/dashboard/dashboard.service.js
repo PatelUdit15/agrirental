@@ -1,11 +1,24 @@
 import { prisma } from '../../config/db.js';
 import { ZERO, roundMoney, moneyNum } from '../../shared/decimal.js';
-import { resolveReportingPeriod } from '../../shared/dates.js';
+import { resolveReportingPeriod, formatIstIsoDate } from '../../shared/dates.js';
 import { getSettingValue } from '../admin/admin.service.js';
-import { getUpstreamDashboardMetrics } from '../integrations/upstreamAdapter.js';
+import {
+  getUpstreamDashboardMetrics,
+  listUpstreamEquipmentCatalog,
+  getUpstreamEquipmentHoursSummary,
+} from '../integrations/upstreamAdapter.js';
 
 export async function getOwnerDashboard(query = {}) {
-  const seasonConfig = await getSettingValue('season_config', {});
+  const [seasonConfig, allocationPolicy, utilizationPolicy] = await Promise.all([
+    getSettingValue('season_config', {}),
+    getSettingValue('revenue_allocation_policy', {
+      mode: 'WEIGHTED',
+      primarySharePercent: 60,
+      attachmentSharePercent: 40,
+    }),
+    getSettingValue('utilization_policy', { standardDailyAvailableHours: 8, excludeMaintenanceHours: true }),
+  ]);
+
   const periodInfo = resolveReportingPeriod(
     {
       period: query.period || 'season',
@@ -20,54 +33,52 @@ export async function getOwnerDashboard(query = {}) {
   const now = new Date();
   const next30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
-  // Period-filtered metrics (ALL share exact [startUtc, endUtc) window!)
+  // Build consistent dynamic filters
+  const invWhere = {
+    status: { not: 'CANCELLED' },
+    issuedAt: { gte: startUtc, lt: endUtc },
+    ...(query.village ? { villageNameSnapshot: { contains: query.village, mode: 'insensitive' } } : {}),
+    ...(query.farmerId ? { farmerId: query.farmerId } : {}),
+  };
+  const payWhere = {
+    status: 'CONFIRMED',
+    collectedAt: { gte: startUtc, lt: endUtc },
+    ...(query.village ? { villageNameSnapshot: { contains: query.village, mode: 'insensitive' } } : {}),
+    ...(query.farmerId ? { farmerId: query.farmerId } : {}),
+    ...(query.paymentMethod ? { method: query.paymentMethod } : {}),
+  };
+  const expWhere = {
+    status: { not: 'VOIDED' },
+    expenseDate: { gte: startUtc, lt: endUtc },
+    ...(query.equipmentCode ? { equipmentCodeSnapshot: query.equipmentCode } : {}),
+  };
+
   const [
-    invoicesInPeriod,
+    invoicesInPeriodRaw,
     paymentsInPeriod,
     expensesInPeriod,
-    depositTxnsInPeriod,
     subsidiesReceivedInPeriod,
-    // Snapshot metrics (current state — explicitly separated from period metrics!)
     allOpenInvoices,
     allPendingPayrolls,
     upcomingEmis,
     overdueEmis,
     allSubsidies,
     allActiveLoans,
+    allDeposits,
+    depositTxnsInPeriod,
     recentInvoices,
     upstream,
+    equipmentCatalog,
+    eqHours,
+    // Seasonal multi-period trend (last 6 months of invoices & operating expenses)
+    seasonalInvoices,
+    seasonalExpenses,
   ] = await Promise.all([
-    prisma.invoice.findMany({
-      where: {
-        status: { not: 'CANCELLED' },
-        issuedAt: { gte: startUtc, lt: endUtc },
-      },
-      include: { items: true },
-    }),
-    prisma.payment.findMany({
-      where: {
-        status: 'CONFIRMED',
-        collectedAt: { gte: startUtc, lt: endUtc },
-      },
-    }),
-    prisma.expense.findMany({
-      where: {
-        status: { not: 'VOIDED' },
-        expenseDate: { gte: startUtc, lt: endUtc },
-      },
-    }),
-    prisma.financialTransaction.aggregate({
-      where: {
-        type: 'DEPOSIT_LIABILITY',
-        occurredAt: { gte: startUtc, lt: endUtc },
-      },
-      _sum: { amount: true },
-    }),
+    prisma.invoice.findMany({ where: invWhere, include: { items: true } }),
+    prisma.payment.findMany({ where: payWhere }),
+    prisma.expense.findMany({ where: expWhere }),
     prisma.subsidyClaim.aggregate({
-      where: {
-        status: 'RECEIVED',
-        receivedDate: { gte: startUtc, lt: endUtc },
-      },
+      where: { status: { in: ['PARTIALLY_RECEIVED', 'RECEIVED'] }, receivedDate: { gte: startUtc, lt: endUtc } },
       _sum: { receivedAmount: true },
     }),
     // Snapshots
@@ -76,6 +87,8 @@ export async function getOwnerDashboard(query = {}) {
         status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
         billingType: { not: 'ADJUSTMENT' },
         outstandingAmount: { gt: 0 },
+        ...(query.village ? { villageNameSnapshot: { contains: query.village, mode: 'insensitive' } } : {}),
+        ...(query.farmerId ? { farmerId: query.farmerId } : {}),
       },
       select: { outstandingAmount: true, villageNameSnapshot: true, dueDate: true },
     }),
@@ -85,25 +98,24 @@ export async function getOwnerDashboard(query = {}) {
       _count: { _all: true },
     }),
     prisma.eMIInstallment.findMany({
-      where: {
-        status: { in: ['PENDING', 'PARTIAL'] },
-        dueDate: { gte: now, lte: next30Days },
-      },
+      where: { status: { in: ['PENDING', 'PARTIAL'] }, dueDate: { gte: now, lte: next30Days } },
       include: { loan: { select: { loanNumber: true, equipmentNameSnapshot: true, lenderName: true } } },
       orderBy: { dueDate: 'asc' },
       take: 10,
     }),
     prisma.eMIInstallment.count({
-      where: {
-        status: { in: ['PENDING', 'PARTIAL'] },
-        dueDate: { lt: now },
-      },
+      where: { status: { in: ['PENDING', 'PARTIAL'] }, dueDate: { lt: now } },
     }),
     prisma.subsidyClaim.findMany(),
     prisma.loan.aggregate({
       where: { status: 'ACTIVE' },
       _sum: { outstandingPrincipal: true },
       _count: { _all: true },
+    }),
+    prisma.depositLedgerEntry.findMany(),
+    prisma.financialTransaction.aggregate({
+      where: { type: 'DEPOSIT_LIABILITY', occurredAt: { gte: startUtc, lt: endUtc } },
+      _sum: { amount: true },
     }),
     prisma.invoice.findMany({
       where: { status: { not: 'CANCELLED' }, billingType: { not: 'ADJUSTMENT' } },
@@ -121,51 +133,145 @@ export async function getOwnerDashboard(query = {}) {
       },
     }),
     getUpstreamDashboardMetrics({ startUtc, endUtc }),
+    listUpstreamEquipmentCatalog(),
+    getUpstreamEquipmentHoursSummary({ startUtc, endUtc }),
+    prisma.invoice.findMany({
+      where: {
+        status: { not: 'CANCELLED' },
+        issuedAt: { gte: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) },
+      },
+      select: { issuedAt: true, totalAmount: true },
+    }),
+    prisma.expense.findMany({
+      where: {
+        status: { not: 'VOIDED' },
+        expenseClass: 'OPERATING',
+        expenseDate: { gte: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) },
+      },
+      select: { expenseDate: true, amount: true },
+    }),
   ]);
 
-  // Period calculations using strict Decimal math
+  // Apply item-level filters (equipmentCode, serviceCode, operatorId) consistently
+  const invoicesInPeriod = invoicesInPeriodRaw.filter((inv) => {
+    if (!query.equipmentCode && !query.serviceCode && !query.operatorId) return true;
+    return inv.items.some((it) => {
+      if (query.equipmentCode && it.primaryEquipmentCode !== query.equipmentCode && it.attachmentEquipmentCode !== query.equipmentCode) {
+        return false;
+      }
+      if (query.serviceCode && it.serviceCode !== query.serviceCode) return false;
+      if (query.operatorId && it.operatorId !== query.operatorId) return false;
+      return true;
+    });
+  });
+
+  // Strict Decimal KPIs
   const earnedRevenue = invoicesInPeriod.reduce((acc, inv) => acc.plus(roundMoney(inv.totalAmount)), ZERO);
-  const cashCollections = paymentsInPeriod
-    .filter((p) => p.method === 'CASH')
-    .reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
-  const upiCollections = paymentsInPeriod
-    .filter((p) => p.method === 'UPI')
-    .reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
-  const bankCollections = paymentsInPeriod
-    .filter((p) => p.method === 'BANK_TRANSFER')
-    .reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
+  const cashCollections = paymentsInPeriod.filter((p) => p.method === 'CASH').reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
+  const upiCollections = paymentsInPeriod.filter((p) => p.method === 'UPI').reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
+  const bankCollections = paymentsInPeriod.filter((p) => p.method === 'BANK_TRANSFER').reduce((acc, p) => acc.plus(roundMoney(p.amount)), ZERO);
   const totalCollections = cashCollections.plus(upiCollections).plus(bankCollections);
 
-  // Exclude CAPITAL expenses (equipment purchases) from running operating expenses!
-  const operatingExpenses = expensesInPeriod
-    .filter((e) => e.expenseClass === 'OPERATING')
-    .reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
-  const capitalExpenses = expensesInPeriod
-    .filter((e) => e.expenseClass === 'CAPITAL')
-    .reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
-  const fuelExpenses = expensesInPeriod
-    .filter((e) => e.category === 'DIESEL' && e.expenseClass === 'OPERATING')
-    .reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
+  const operatingExpenses = expensesInPeriod.filter((e) => e.expenseClass === 'OPERATING').reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
+  const capitalExpenses = expensesInPeriod.filter((e) => e.expenseClass === 'CAPITAL').reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
+  const fuelExpenses = expensesInPeriod.filter((e) => e.category === 'DIESEL' && e.expenseClass === 'OPERATING').reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
   const maintenanceExpenses = expensesInPeriod
     .filter((e) => ['MAINTENANCE', 'REPAIRS', 'SPARE_PARTS'].includes(e.category) && e.expenseClass === 'OPERATING')
     .reduce((acc, e) => acc.plus(roundMoney(e.amount)), ZERO);
-
   const operatingSurplus = earnedRevenue.minus(operatingExpenses);
 
-  // Receivables for invoices issued inside this period vs live total snapshot
-  const outstandingForPeriod = invoicesInPeriod
-    .filter((i) => i.billingType !== 'ADJUSTMENT')
-    .reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
+  const outstandingForPeriod = invoicesInPeriod.filter((i) => i.billingType !== 'ADJUSTMENT').reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
+  const totalOutstandingSnapshot = allOpenInvoices.reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
+  const totalOverdueSnapshot = allOpenInvoices.filter((i) => i.dueDate && i.dueDate < now).reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
 
-  const totalOutstandingSnapshot = allOpenInvoices.reduce(
-    (acc, i) => acc.plus(roundMoney(i.outstandingAmount)),
-    ZERO
-  );
-  const totalOverdueSnapshot = allOpenInvoices
-    .filter((i) => i.dueDate && i.dueDate < now)
-    .reduce((acc, i) => acc.plus(roundMoney(i.outstandingAmount)), ZERO);
+  // Deposit liabilities snapshot (never revenue!)
+  const refundableDepositsHeld = allDeposits
+    .filter((d) => d.status === 'HELD' || d.status === 'SETTLED_PENDING_REFUND')
+    .reduce((acc, d) => acc.plus(roundMoney(d.depositCollected).minus(roundMoney(d.depositDeduction)).minus(roundMoney(d.depositRefundConfirmed))), ZERO);
+  const pendingDepositRefunds = allDeposits
+    .filter((d) => d.status === 'SETTLED_PENDING_REFUND')
+    .reduce((acc, d) => acc.plus(roundMoney(d.depositRefundDue)), ZERO);
 
-  // Village receivables snapshot for bar chart
+  // --- Charts ---
+  // 1. Machine Revenue vs Running Cost (allocation policy prevents double counting!)
+  const machineMap = new Map();
+  const ensureMachine = (key, label) => {
+    if (!machineMap.has(key)) machineMap.set(key, { equipmentKey: key, equipmentLabel: label, revenue: ZERO, runningCost: ZERO });
+    return machineMap.get(key);
+  };
+  const serviceMap = new Map();
+
+  for (const inv of invoicesInPeriod) {
+    for (const item of inv.items) {
+      if (item.sourceType === 'DISCOUNT' || item.sourceType === 'ADJUSTMENT') continue;
+      const lineRev = roundMoney(item.lineTotal);
+      const sKey = item.serviceName || item.serviceCode || 'Other';
+      serviceMap.set(sKey, (serviceMap.get(sKey) || ZERO).plus(lineRev));
+
+      if (item.primaryEquipmentCode && item.attachmentEquipmentCode) {
+        const pPct = allocationPolicy.mode === 'PRIMARY_ONLY' ? 100 : Number(allocationPolicy.primarySharePercent ?? 60);
+        const aPct = allocationPolicy.mode === 'PRIMARY_ONLY' ? 0 : 100 - pPct;
+        const pRev = roundMoney(lineRev.mul(pPct).div(100));
+        const aRev = roundMoney(lineRev.minus(pRev));
+        ensureMachine(item.primaryEquipmentCode, item.primaryEquipmentName || item.primaryEquipmentCode).revenue =
+          ensureMachine(item.primaryEquipmentCode, item.primaryEquipmentName || item.primaryEquipmentCode).revenue.plus(pRev);
+        if (aPct > 0) {
+          ensureMachine(item.attachmentEquipmentCode, item.attachmentEquipmentName || item.attachmentEquipmentCode).revenue =
+            ensureMachine(item.attachmentEquipmentCode, item.attachmentEquipmentName || item.attachmentEquipmentCode).revenue.plus(aRev);
+        }
+      } else if (item.primaryEquipmentCode || item.attachmentEquipmentCode) {
+        const code = item.primaryEquipmentCode || item.attachmentEquipmentCode;
+        const name = item.primaryEquipmentName || item.attachmentEquipmentName || code;
+        ensureMachine(code, name).revenue = ensureMachine(code, name).revenue.plus(lineRev);
+      } else {
+        ensureMachine(item.serviceCode || 'UNASSIGNED', item.serviceName || 'General Service').revenue =
+          ensureMachine(item.serviceCode || 'UNASSIGNED', item.serviceName || 'General Service').revenue.plus(lineRev);
+      }
+    }
+  }
+  for (const e of expensesInPeriod.filter((x) => x.expenseClass === 'OPERATING')) {
+    if (e.equipmentCodeSnapshot) {
+      ensureMachine(e.equipmentCodeSnapshot, e.equipmentNameSnapshot || e.equipmentCodeSnapshot).runningCost =
+        ensureMachine(e.equipmentCodeSnapshot, e.equipmentNameSnapshot || e.equipmentCodeSnapshot).runningCost.plus(roundMoney(e.amount));
+    }
+  }
+  const machinePerformance = Array.from(machineMap.values())
+    .map((m) => ({
+      equipmentKey: m.equipmentKey,
+      equipmentLabel: m.equipmentLabel,
+      revenue: moneyNum(m.revenue),
+      runningCost: moneyNum(m.runningCost),
+      operatingContribution: moneyNum(m.revenue.minus(m.runningCost)),
+    }))
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 10);
+
+  // 2. Service-wise revenue
+  const serviceWiseRevenue = Array.from(serviceMap.entries())
+    .map(([serviceName, revenue]) => ({ serviceName, revenue: moneyNum(revenue) }))
+    .sort((a, b) => b.revenue - a.revenue);
+
+  // 3. Daily trend maps (Revenue, Collections, Fuel)
+  const revTrendMap = new Map();
+  const colTrendMap = new Map();
+  const fuelTrendMap = new Map();
+  for (const inv of invoicesInPeriod) {
+    const d = formatIstIsoDate(inv.issuedAt);
+    revTrendMap.set(d, (revTrendMap.get(d) || ZERO).plus(roundMoney(inv.totalAmount)));
+  }
+  for (const pay of paymentsInPeriod) {
+    const d = formatIstIsoDate(pay.collectedAt);
+    colTrendMap.set(d, (colTrendMap.get(d) || ZERO).plus(roundMoney(pay.amount)));
+  }
+  for (const e of expensesInPeriod.filter((x) => x.category === 'DIESEL' && x.expenseClass === 'OPERATING')) {
+    const d = formatIstIsoDate(e.expenseDate);
+    fuelTrendMap.set(d, (fuelTrendMap.get(d) || ZERO).plus(roundMoney(e.amount)));
+  }
+  const revenueTrend = Array.from(revTrendMap.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amount: moneyNum(amount) }));
+  const paymentCollectionTrend = Array.from(colTrendMap.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amount: moneyNum(amount) }));
+  const fuelExpenseTrend = Array.from(fuelTrendMap.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amount: moneyNum(amount) }));
+
+  // 4. Village receivables snapshot
   const villageTotals = new Map();
   for (const inv of allOpenInvoices) {
     const v = inv.villageNameSnapshot || 'Unassigned';
@@ -176,92 +282,71 @@ export async function getOwnerDashboard(query = {}) {
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 8);
 
-  // Period expense breakdown chart
+  // 5. Expense breakdown
   const expByCat = new Map();
   for (const e of expensesInPeriod.filter((x) => x.expenseClass === 'OPERATING')) {
     expByCat.set(e.category, (expByCat.get(e.category) || ZERO).plus(roundMoney(e.amount)));
   }
-  const expenseBreakdown = Array.from(expByCat.entries()).map(([category, amount]) => ({
-    category,
-    amount: moneyNum(amount),
-  }));
+  const expenseBreakdown = Array.from(expByCat.entries()).map(([category, amount]) => ({ category, amount: moneyNum(amount) }));
 
-  // Period revenue vs expense by equipment using allocation policy (prevents double counting!)
-  const allocationPolicy = (await getSettingValue('revenue_allocation_policy', {
-    mode: 'WEIGHTED',
-    primarySharePercent: 60,
-    attachmentSharePercent: 40,
-  })) || { mode: 'WEIGHTED', primarySharePercent: 60, attachmentSharePercent: 40 };
-
-  const machineMap = new Map();
-  const ensureMachine = (key, label) => {
-    if (!machineMap.has(key)) {
-      machineMap.set(key, { equipmentKey: key, equipmentLabel: label, revenue: ZERO, runningCost: ZERO });
-    }
-    return machineMap.get(key);
-  };
-
-  for (const inv of invoicesInPeriod) {
-    for (const item of inv.items) {
-      if (item.sourceType === 'DISCOUNT' || item.sourceType === 'ADJUSTMENT') continue;
-      const lineRev = roundMoney(item.lineTotal);
-      if (item.primaryEquipmentCode && item.attachmentEquipmentCode) {
-        const pPct = allocationPolicy.mode === 'PRIMARY_ONLY' ? 100 : Number(allocationPolicy.primarySharePercent ?? 60);
-        const aPct = allocationPolicy.mode === 'PRIMARY_ONLY' ? 0 : 100 - pPct;
-        const pRev = roundMoney(lineRev.mul(pPct).div(100));
-        const aRev = roundMoney(lineRev.minus(pRev));
-        const pm = ensureMachine(item.primaryEquipmentCode, item.primaryEquipmentName || item.primaryEquipmentCode);
-        pm.revenue = pm.revenue.plus(pRev);
-        if (aPct > 0) {
-          const am = ensureMachine(
-            item.attachmentEquipmentCode,
-            item.attachmentEquipmentName || item.attachmentEquipmentCode
-          );
-          am.revenue = am.revenue.plus(aRev);
-        }
-      } else if (item.primaryEquipmentCode || item.attachmentEquipmentCode) {
-        const code = item.primaryEquipmentCode || item.attachmentEquipmentCode;
-        const name = item.primaryEquipmentName || item.attachmentEquipmentName || code;
-        const m = ensureMachine(code, name);
-        m.revenue = m.revenue.plus(lineRev);
-      } else {
-        const m = ensureMachine(item.serviceCode || 'UNASSIGNED', item.serviceName || 'General Service');
-        m.revenue = m.revenue.plus(lineRev);
-      }
-    }
+  // 6. Seasonal business performance (last 6 months YYYY-MM)
+  const monthMap = new Map();
+  for (const i of seasonalInvoices) {
+    const m = formatIstIsoDate(i.issuedAt).slice(0, 7);
+    if (!monthMap.has(m)) monthMap.set(m, { month: m, revenue: ZERO, expenses: ZERO });
+    monthMap.get(m).revenue = monthMap.get(m).revenue.plus(roundMoney(i.totalAmount));
   }
-
-  for (const e of expensesInPeriod.filter((x) => x.expenseClass === 'OPERATING')) {
-    if (e.equipmentCodeSnapshot) {
-      const m = ensureMachine(e.equipmentCodeSnapshot, e.equipmentNameSnapshot || e.equipmentCodeSnapshot);
-      m.runningCost = m.runningCost.plus(roundMoney(e.amount));
-    }
+  for (const e of seasonalExpenses) {
+    const m = formatIstIsoDate(e.expenseDate).slice(0, 7);
+    if (!monthMap.has(m)) monthMap.set(m, { month: m, revenue: ZERO, expenses: ZERO });
+    monthMap.get(m).expenses = monthMap.get(m).expenses.plus(roundMoney(e.amount));
   }
+  const seasonalPerformance = Array.from(monthMap.values())
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .map((m) => ({ month: m.month, revenue: moneyNum(m.revenue), operatingExpenses: moneyNum(m.expenses) }));
 
-  const machinePerformance = Array.from(machineMap.values())
-    .map((m) => ({
-      equipmentKey: m.equipmentKey,
-      equipmentLabel: m.equipmentLabel,
-      revenue: moneyNum(m.revenue),
-      runningCost: moneyNum(m.runningCost),
-      operatingSurplus: moneyNum(m.revenue.minus(m.runningCost)),
-    }))
-    .sort((a, b) => b.revenue - a.revenue)
-    .slice(0, 8);
+  // 7. Equipment utilization (real data from Ritesh hours + Udit/Rohit equipment catalog)
+  const periodDays = Math.max(1, Math.round((endUtc.getTime() - startUtc.getTime()) / (24 * 60 * 60 * 1000)));
+  const dailyAvailHrs = Number(utilizationPolicy?.standardDailyAvailableHours ?? 8);
+  const availPerMachine = periodDays * dailyAvailHrs;
+  const hrsByEq = new Map(eqHours.map((h) => [h.equipmentCode, h]));
+  const equipmentUtilization = equipmentCatalog
+    .filter((e) => e.isActive)
+    .slice(0, 12)
+    .map((eq) => {
+      const h = hrsByEq.get(eq.equipmentCode);
+      const utilized = Number(h?.billableHours || 0);
+      const pct = availPerMachine > 0 ? Math.min(100, Number(((utilized / availPerMachine) * 100).toFixed(1))) : 0;
+      return {
+        equipmentCode: eq.equipmentCode,
+        name: eq.name,
+        utilizedHours: utilized,
+        availableHours: availPerMachine,
+        utilizationPercent: pct,
+      };
+    });
 
-  // Subsidy status summary (expected vs approved vs received strictly separated)
+  const avgUtil =
+    equipmentUtilization.length > 0
+      ? Number((equipmentUtilization.reduce((a, e) => a + e.utilizationPercent, 0) / equipmentUtilization.length).toFixed(1))
+      : null;
+
   const subsidyStatus = {
     claimCount: allSubsidies.length,
-    expectedTotal: moneyNum(
-      allSubsidies.filter((s) => s.status !== 'REJECTED').reduce((acc, s) => acc.plus(roundMoney(s.expectedSubsidyAmount)), ZERO)
-    ),
+    expectedTotal: moneyNum(allSubsidies.filter((s) => s.status !== 'REJECTED').reduce((acc, s) => acc.plus(roundMoney(s.expectedSubsidyAmount)), ZERO)),
     approvedTotal: moneyNum(
-      allSubsidies
-        .filter((s) => ['APPROVED', 'RECEIVED'].includes(s.status) && s.approvedAmount)
+      allSubsidies.filter((s) => ['APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(s.status) && s.approvedAmount)
         .reduce((acc, s) => acc.plus(roundMoney(s.approvedAmount)), ZERO)
     ),
-    receivedTotal: moneyNum(
-      allSubsidies.filter((s) => s.status === 'RECEIVED').reduce((acc, s) => acc.plus(roundMoney(s.receivedAmount)), ZERO)
+    receivedTotal: moneyNum(allSubsidies.filter((s) => ['PARTIALLY_RECEIVED', 'RECEIVED'].includes(s.status)).reduce((acc, s) => acc.plus(roundMoney(s.receivedAmount)), ZERO)),
+    pendingTotal: moneyNum(
+      allSubsidies
+        .filter((s) => s.status !== 'REJECTED')
+        .reduce((acc, s) => {
+          const target = s.approvedAmount ?? s.expectedSubsidyAmount;
+          const diff = roundMoney(target).minus(roundMoney(s.receivedAmount));
+          return acc.plus(diff.lt(ZERO) ? ZERO : diff);
+        }, ZERO)
     ),
     byStatus: allSubsidies.reduce((acc, s) => {
       acc[s.status] = (acc[s.status] || 0) + 1;
@@ -269,13 +354,11 @@ export async function getOwnerDashboard(query = {}) {
     }, {}),
   };
 
-  // Billed hours summary inside period (real metric from InvoiceItem; full utilization needs upstream operating hours!)
-  const billedHoursInPeriod = invoicesInPeriod.reduce((acc, inv) => {
-    const hrs = inv.items
-      .filter((it) => it.billingUnit === 'HOUR' && it.sourceType === 'JOB')
-      .reduce((s, it) => s.plus(it.quantity), ZERO);
-    return acc.plus(hrs);
-  }, ZERO);
+  const billedHoursInPeriod = invoicesInPeriod.reduce(
+    (acc, inv) =>
+      acc.plus(inv.items.filter((it) => it.billingUnit === 'HOUR' && it.sourceType === 'JOB').reduce((s, it) => s.plus(it.quantity), ZERO)),
+    ZERO
+  );
 
   return {
     filter: {
@@ -286,8 +369,17 @@ export async function getOwnerDashboard(query = {}) {
       startUtc: startUtc.toISOString(),
       endUtc: endUtc.toISOString(),
       timezone: 'Asia/Kolkata',
+      applied: {
+        equipmentCode: query.equipmentCode || null,
+        serviceCode: query.serviceCode || null,
+        village: query.village || null,
+        farmerId: query.farmerId || null,
+        operatorId: query.operatorId || null,
+        paymentMethod: query.paymentMethod || null,
+      },
     },
     allocationPolicy,
+    utilizationPolicy,
     periodMetrics: {
       earnedRevenue: moneyNum(earnedRevenue),
       cashCollections: moneyNum(cashCollections),
@@ -305,11 +397,13 @@ export async function getOwnerDashboard(query = {}) {
       billedHours: Number(billedHoursInPeriod.toFixed(2)),
       invoiceCount: invoicesInPeriod.filter((i) => i.billingType !== 'ADJUSTMENT').length,
       completedJobs: upstream.metrics.completedJobsInPeriod,
-      equipmentUtilizationPercent: null, // Requires upstream available operating hours from Udit/Ritesh
+      equipmentUtilizationPercent: avgUtil,
     },
     liveSnapshots: {
       outstandingReceivables: moneyNum(totalOutstandingSnapshot),
       overdueReceivables: moneyNum(totalOverdueSnapshot),
+      refundableDepositsHeld: moneyNum(refundableDepositsHeld.lt(ZERO) ? ZERO : refundableDepositsHeld),
+      pendingDepositRefunds: moneyNum(pendingDepositRefunds),
       pendingOperatorPayroll: moneyNum(allPendingPayrolls._sum.totalNetAmount || ZERO),
       pendingPayrollRuns: allPendingPayrolls._count._all,
       activeLoanCount: allActiveLoans._count._all,
@@ -325,18 +419,37 @@ export async function getOwnerDashboard(query = {}) {
         dueDate: e.dueDate,
         totalEmi: moneyNum(e.totalEmi),
       })),
-      availableEquipment: upstream.metrics.availableEquipment,
-      totalEquipment: upstream.metrics.totalEquipment,
-      equipmentUnderMaintenance: upstream.metrics.equipmentUnderMaintenance,
+      // Operational KPIs from Udit / Ritesh / Rohit live tables
+      totalFarmers: upstream.metrics.totalFarmers,
       activeBookings: upstream.metrics.activeBookings,
+      completedBookings: upstream.metrics.completedBookings,
       waitlistedBookings: upstream.metrics.waitlistedBookings,
+      totalEquipment: upstream.metrics.totalEquipment,
+      availableEquipment: upstream.metrics.availableEquipment,
+      equipmentInUse: upstream.metrics.equipmentInUse,
+      idleEquipment: upstream.metrics.idleEquipment,
+      equipmentUnderMaintenance: upstream.metrics.equipmentUnderMaintenance,
+      brokenEquipment: upstream.metrics.brokenEquipment,
       overdueToolRentals: upstream.metrics.overdueToolRentals,
+      availableOperators: upstream.metrics.availableOperators,
+      totalOperators: upstream.metrics.totalOperators,
+      activeFieldJobs: upstream.metrics.activeFieldJobs,
+      criticalSparePartsAlerts: upstream.metrics.criticalSparePartsAlerts,
       subsidyStatus,
     },
     charts: {
+      revenueVsOperatingExpenses: [
+        { label: periodInfo.label, earnedRevenue: moneyNum(earnedRevenue), operatingExpenses: moneyNum(operatingExpenses), operatingSurplus: moneyNum(operatingSurplus) },
+      ],
+      revenueTrend,
+      paymentCollectionTrend,
       machinePerformance,
-      expenseBreakdown,
       receivablesByVillage,
+      equipmentUtilization,
+      serviceWiseRevenue,
+      fuelExpenseTrend,
+      seasonalPerformance,
+      expenseBreakdown,
     },
     recentInvoices,
     integrationStatus: upstream.integrationStatus,

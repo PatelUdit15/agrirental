@@ -5,6 +5,7 @@ import { generateBusinessCode } from '../../../shared/codeGen.js';
 import { ZERO, roundMoney, buildEmiSchedule } from '../../../shared/decimal.js';
 import { recordAuditLog } from '../../../middleware/audit.js';
 import { createExpense } from '../expenses/expenses.service.js';
+import { isoDateString, optionalIsoDateString } from '../../../shared/validators.js';
 
 export const createLoanSchema = z.object({
   lenderName: z.string().trim().min(2).max(150),
@@ -15,19 +16,28 @@ export const createLoanSchema = z.object({
   principalAmount: z.coerce.number().positive('Principal amount must be positive'),
   annualInterestRate: z.coerce.number().min(0).max(50, 'Annual interest rate must be between 0% and 50%'),
   tenureMonths: z.coerce.number().int().min(1).max(240),
-  startDate: z.string().min(1),
-  firstDueDate: z.string().min(1),
+  startDate: isoDateString,
+  firstDueDate: isoDateString,
   notes: z.string().trim().max(1000).optional().nullable(),
 });
 
 export const payEmiSchema = z.object({
   paymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER']).default('BANK_TRANSFER'),
   paymentRef: z.string().trim().min(2).max(120),
-  paidAt: z.string().optional().nullable(),
+  paidAt: optionalIsoDateString,
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
 export async function createLoan({ data, req }) {
+  const startDate = new Date(data.startDate);
+  const firstDueDate = new Date(data.firstDueDate);
+  if (firstDueDate < startDate) {
+    throw Errors.unprocessable(
+      'firstDueDate must be on or after loan startDate',
+      'INVALID_LOAN_DATES'
+    );
+  }
+
   const principal = roundMoney(data.principalAmount);
   const { emiAmount, installments } = buildEmiSchedule({
     principalAmount: principal,
@@ -116,23 +126,27 @@ export async function createLoan({ data, req }) {
  *  - Interest component  -> recorded as OPERATING Expense (category: LOAN_INTEREST)
  */
 export async function payEmiInstallment({ loanId, installmentId, data, req }) {
-  const installment = await prisma.eMIInstallment.findUnique({
-    where: { id: installmentId },
-    include: { loan: true },
-  });
-  if (!installment || installment.loanId !== loanId) {
-    throw Errors.notFound('EMI installment not found for this loan');
-  }
-  if (installment.status === 'PAID') {
-    throw Errors.conflict(`EMI #${installment.installmentNumber} is already paid`, 'EMI_ALREADY_PAID');
-  }
-
   const paidAt = data.paidAt ? new Date(data.paidAt) : new Date();
-  const principal = roundMoney(installment.principalComponent);
-  const interest = roundMoney(installment.interestComponent);
-  const totalEmi = roundMoney(installment.totalEmi);
 
   return prisma.$transaction(async (tx) => {
+    // Lock loan and installment rows atomically to prevent concurrent double EMI payment
+    await tx.$queryRaw`SELECT id FROM "loans" WHERE id = ${loanId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "emi_installments" WHERE id = ${installmentId}::uuid FOR UPDATE`;
+
+    const installment = await tx.eMIInstallment.findUnique({
+      where: { id: installmentId },
+      include: { loan: true },
+    });
+    if (!installment || installment.loanId !== loanId) {
+      throw Errors.notFound('EMI installment not found for this loan');
+    }
+    if (installment.status === 'PAID') {
+      throw Errors.conflict(`EMI #${installment.installmentNumber} is already paid`, 'EMI_ALREADY_PAID');
+    }
+
+    const principal = roundMoney(installment.principalComponent);
+    const interest = roundMoney(installment.interestComponent);
+    const totalEmi = roundMoney(installment.totalEmi);
     let interestExpenseId = null;
 
     // 1. Record ONLY interest component as an operating expense

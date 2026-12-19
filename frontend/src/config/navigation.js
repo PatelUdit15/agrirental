@@ -131,6 +131,12 @@ export const NAV_GROUPS = [
         icon: BadgePercent,
         permissions: ['finance:subsidies:read'],
       },
+      {
+        label: 'Tool Deposits',
+        to: '/finance/deposits',
+        icon: Wallet,
+        permissions: ['finance:deposits:read'],
+      },
     ],
   },
   {

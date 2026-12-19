@@ -7,6 +7,7 @@ import { parsePagination, buildPaginationMeta } from '../../../shared/apiRespons
 import { recordAuditLog } from '../../../middleware/audit.js';
 import { getSettingValue } from '../../admin/admin.service.js';
 import { createExpense } from '../expenses/expenses.service.js';
+import { isoDateString } from '../../../shared/validators.js';
 
 const payrollItemInputSchema = z.object({
   operatorId: z.string().trim().min(1),
@@ -18,6 +19,8 @@ const payrollItemInputSchema = z.object({
   hourlyWage: z.coerce.number().positive('Hourly wage must be positive').optional(),
   overtimeHours: z.coerce.number().min(0).optional().default(0),
   overtimeRate: z.coerce.number().min(0).optional(),
+  allowancesAmount: z.coerce.number().min(0).optional().default(0),
+  deductionsAmount: z.coerce.number().min(0).optional().default(0),
   adjustmentAmount: z.coerce.number().optional().default(0),
   adjustmentReason: z.string().trim().max(300).optional().nullable(),
   sourceJobRefs: z.array(z.string()).optional().default([]),
@@ -25,8 +28,8 @@ const payrollItemInputSchema = z.object({
 
 export const createPayrollSchema = z.object({
   periodLabel: z.string().trim().min(2).max(100),
-  periodStart: z.string().min(1, 'periodStart is required'),
-  periodEnd: z.string().min(1, 'periodEnd is required'),
+  periodStart: isoDateString,
+  periodEnd: isoDateString,
   notes: z.string().trim().max(1000).optional().nullable(),
   items: z.array(payrollItemInputSchema).min(1, 'At least one operator payroll line is required'),
 });
@@ -100,8 +103,12 @@ export async function createPayroll({ data, req }) {
       item.overtimeRate !== undefined ? roundMoney(item.overtimeRate) : roundMoney(wage.mul(overtimeMultiplier));
     const baseAmount = roundMoney(payableHrs.mul(wage));
     const overtimeAmount = roundMoney(otHrs.mul(otRate));
+    const allowancesAmount = roundMoney(item.allowancesAmount || 0);
+    const deductionsAmount = roundMoney(item.deductionsAmount || 0);
     const adjustmentAmount = roundMoney(item.adjustmentAmount || 0);
-    const netAmount = roundMoney(baseAmount.plus(overtimeAmount).plus(adjustmentAmount));
+    const netAmount = roundMoney(
+      baseAmount.plus(overtimeAmount).plus(allowancesAmount).plus(adjustmentAmount).minus(deductionsAmount)
+    );
 
     if (netAmount.lt(ZERO)) {
       throw Errors.unprocessable(
@@ -112,8 +119,8 @@ export async function createPayroll({ data, req }) {
 
     totalPayableHours = totalPayableHours.plus(payableHrs);
     totalOvertimeHours = totalOvertimeHours.plus(otHrs);
-    totalGrossAmount = totalGrossAmount.plus(baseAmount).plus(overtimeAmount);
-    totalAdjustments = totalAdjustments.plus(adjustmentAmount);
+    totalGrossAmount = totalGrossAmount.plus(baseAmount).plus(overtimeAmount).plus(allowancesAmount);
+    totalAdjustments = totalAdjustments.plus(adjustmentAmount).minus(deductionsAmount);
     totalNetAmount = totalNetAmount.plus(netAmount);
 
     return {
@@ -124,6 +131,8 @@ export async function createPayroll({ data, req }) {
       otRate,
       baseAmount,
       overtimeAmount,
+      allowancesAmount,
+      deductionsAmount,
       adjustmentAmount,
       netAmount,
     };
@@ -161,12 +170,14 @@ export async function createPayroll({ data, req }) {
             overtimeRate: it.otRate,
             baseAmount: it.baseAmount,
             overtimeAmount: it.overtimeAmount,
+            allowancesAmount: it.allowancesAmount,
+            deductionsAmount: it.deductionsAmount,
             adjustmentAmount: it.adjustmentAmount,
             adjustmentReason: it.adjustmentReason || null,
             netAmount: it.netAmount,
             sourceJobRefs: it.sourceJobRefs || [],
             paymentStatus: 'PENDING',
-            idempotencyKey: `PR_ITEM:${it.operatorId}:${data.periodStart}:${data.periodEnd}`,
+            idempotencyKey: `PR_ITEM:${it.operatorId}:${periodStart.toISOString()}:${periodEnd.toISOString()}`,
           })),
         },
       },
@@ -192,13 +203,14 @@ export async function createPayroll({ data, req }) {
 }
 
 export async function approvePayroll({ id, req }) {
-  const payroll = await prisma.payroll.findUnique({ where: { id } });
-  if (!payroll) throw Errors.notFound('Payroll run not found');
-  if (payroll.status !== 'DRAFT') {
-    throw Errors.unprocessable(`Cannot approve payroll in status ${payroll.status}`);
-  }
-
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "payrolls" WHERE id = ${id}::uuid FOR UPDATE`;
+    const payroll = await tx.payroll.findUnique({ where: { id } });
+    if (!payroll) throw Errors.notFound('Payroll run not found');
+    if (payroll.status !== 'DRAFT') {
+      throw Errors.unprocessable(`Cannot approve payroll in status ${payroll.status}`);
+    }
+
     const updated = await tx.payroll.update({
       where: { id },
       data: { status: 'APPROVED', approvedById: req.user.id, approvedAt: new Date() },
@@ -218,14 +230,15 @@ export async function approvePayroll({ id, req }) {
 }
 
 export async function markPayrollPaid({ id, data, req }) {
-  const payroll = await prisma.payroll.findUnique({ where: { id }, include: { items: true } });
-  if (!payroll) throw Errors.notFound('Payroll run not found');
-  if (payroll.status !== 'APPROVED') {
-    throw Errors.unprocessable('Payroll must be APPROVED before marking as paid', 'PAYROLL_NOT_APPROVED');
-  }
-
   const paidAt = new Date();
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "payrolls" WHERE id = ${id}::uuid FOR UPDATE`;
+    const payroll = await tx.payroll.findUnique({ where: { id }, include: { items: true } });
+    if (!payroll) throw Errors.notFound('Payroll run not found');
+    if (payroll.status !== 'APPROVED') {
+      throw Errors.unprocessable('Payroll must be APPROVED before marking as paid', 'PAYROLL_NOT_APPROVED');
+    }
+
     const updated = await tx.payroll.update({
       where: { id },
       data: {

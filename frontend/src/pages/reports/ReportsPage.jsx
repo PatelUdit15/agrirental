@@ -14,18 +14,21 @@ import {
 import { extractErrorMessage, formatINR, todayIstIso, humanizeEnum } from '../../utils/format.js';
 
 const REPORTS = [
+  { id: 'daily-summary', label: 'Daily Summary' },
+  { id: 'weekly-summary', label: 'Weekly Summary' },
+  { id: 'seasonal-summary', label: 'Seasonal Summary' },
   { id: 'revenue', label: 'Revenue Report' },
   { id: 'collections', label: 'Collection Report' },
-  { id: 'outstanding', label: 'Outstanding Payments' },
+  { id: 'outstanding', label: 'Outstanding Receivables' },
   { id: 'village-dues', label: 'Village-Wise Dues' },
-  { id: 'machine-revenue', label: 'Machine Revenue (Allocated)' },
-  { id: 'machine-costs', label: 'Machine Running Costs' },
-  { id: 'machine-utilization', label: 'Machine Utilization' },
-  { id: 'idle-equipment', label: 'Idle Equipment' },
-  { id: 'operator-payroll', label: 'Operator Payroll' },
-  { id: 'fuel-costs', label: 'Fuel Cost Report' },
+  { id: 'machine-profitability', label: 'Equipment Profitability' },
+  { id: 'machine-utilization', label: 'Equipment Utilization' },
+  { id: 'fuel-costs', label: 'Fuel Expense Report' },
   { id: 'maintenance-expenses', label: 'Maintenance Expenses' },
-  { id: 'loans-subsidies', label: 'Loans & Subsidies' },
+  { id: 'operator-payroll', label: 'Operator Payroll' },
+  { id: 'loans-subsidies', label: 'Loans & EMI' },
+  { id: 'subsidy-claims', label: 'Subsidy Claims' },
+  { id: 'deposit-liabilities', label: 'Deposit Liabilities' },
 ];
 
 export default function ReportsPage() {

@@ -25,4 +25,6 @@ export const sendNotificationSchema = z.object({
   triggerModule: z.string().trim().max(60).optional().default('MANUAL'),
   sourceEntityType: z.string().trim().max(60).optional().nullable(),
   sourceEntityId: z.string().trim().max(100).optional().nullable(),
+  dedupeKey: z.string().trim().max(160).optional().nullable(),
+  simulateFailure: z.boolean().optional().default(false),
 });

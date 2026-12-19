@@ -231,7 +231,29 @@ export default function UsersPage() {
             </Button>
             <Button
               loading={createMut.isPending}
-              onClick={() => createMut.mutate(form)}
+              onClick={() => {
+                const name = form.name.trim();
+                const email = form.email.trim();
+                const password = form.password;
+                if (name.length < 2) {
+                  toast.error('Name must be at least 2 characters');
+                  return;
+                }
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                  toast.error('Please enter a valid email address');
+                  return;
+                }
+                if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+                  toast.error('Password must be at least 8 characters and include uppercase, lowercase, and a digit');
+                  return;
+                }
+                createMut.mutate({
+                  ...form,
+                  name,
+                  email,
+                  phone: form.phone.trim() || null,
+                });
+              }}
             >
               Create Account
             </Button>

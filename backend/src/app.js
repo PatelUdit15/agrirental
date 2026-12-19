@@ -18,6 +18,8 @@ import expensesRoutes from './modules/finance/expenses/expenses.routes.js';
 import payrollRoutes from './modules/finance/payroll/payroll.routes.js';
 import loansRoutes from './modules/finance/loans/loans.routes.js';
 import subsidiesRoutes from './modules/finance/subsidies/subsidies.routes.js';
+import depositsRoutes from './modules/finance/deposits/deposits.routes.js';
+import integrationsRoutes from './modules/integrations/integrations.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import operatorRoutes from './modules/operator/operator.routes.js';
@@ -81,6 +83,8 @@ export function createApp() {
   app.use('/api/v1/finance/payroll', payrollRoutes);
   app.use('/api/v1/finance/loans', loansRoutes);
   app.use('/api/v1/finance/subsidies', subsidiesRoutes);
+  app.use('/api/v1/finance/deposits', depositsRoutes);
+  app.use('/api/v1/integrations', integrationsRoutes);
 
   // Operator portal routes (Ritesh scope)
   app.use('/api/v1/operator', operatorRoutes);

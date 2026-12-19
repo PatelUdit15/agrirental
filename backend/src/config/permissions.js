@@ -27,6 +27,8 @@ export const PERMISSIONS = [
   { code: 'finance:loans:write', module: 'finance', description: 'Create loans and record EMI repayments' },
   { code: 'finance:subsidies:read', module: 'finance', description: 'View subsidy claims' },
   { code: 'finance:subsidies:write', module: 'finance', description: 'Create, update, approve, and record subsidy receipts' },
+  { code: 'finance:deposits:read', module: 'finance', description: 'View portable tool security deposit liabilities and settlements' },
+  { code: 'finance:deposits:write', module: 'finance', description: 'Collect, settle, deduct damage, and confirm refundable deposits' },
 
   // Reports
   { code: 'reports:read', module: 'reports', description: 'View financial and operational reports' },
@@ -64,6 +66,8 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'finance:loans:write',
     'finance:subsidies:read',
     'finance:subsidies:write',
+    'finance:deposits:read',
+    'finance:deposits:write',
     'reports:read',
     'reports:export',
     'notifications:read',

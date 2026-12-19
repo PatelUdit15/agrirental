@@ -77,6 +77,24 @@ export default function ExpensesPage() {
       ),
   });
 
+  const upstreamQuery = useQuery({
+    queryKey: ['unposted-upstream-expenses'],
+    queryFn: () => unwrap(api.get('/integrations/unposted-expenses')),
+  });
+
+  const syncFuelMut = useMutation({
+    mutationFn: (fuelLogId) => unwrap(api.post(`/finance/expenses/sync-fuel/${encodeURIComponent(fuelLogId)}`)),
+    onSuccess: (exp) => {
+      toast.success(`Fuel log synced as ${exp.expenseNumber}`);
+      qc.invalidateQueries({ queryKey: ['expenses'] });
+      qc.invalidateQueries({ queryKey: ['unposted-upstream-expenses'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const unpostedFuel = (upstreamQuery.data?.fuel || []).filter((f) => !f.postedExpenseNumber);
+
   const createMut = useMutation({
     mutationFn: (payload) => unwrap(api.post('/finance/expenses', payload)),
     onSuccess: () => {
@@ -130,6 +148,40 @@ export default function ExpensesPage() {
           tone="info"
         />
       </div>
+
+      {unpostedFuel.length > 0 && (
+        <div className="mb-5">
+          <h2 className="mb-2 text-[14px] font-semibold text-ink">
+            Unposted Fuel Logs from Rohit Module ({unpostedFuel.length})
+          </h2>
+          <DataTable
+            data={unpostedFuel}
+            columns={[
+              { key: 'fuelLogCode', label: 'Fuel Log #' },
+              { key: 'equipmentCode', label: 'Equipment', render: (r) => r.equipmentCode || '—' },
+              { key: 'litres', label: 'Litres', align: 'right' },
+              { key: 'unitPrice', label: 'Rate/L', align: 'right', render: (r) => formatINR(r.unitPrice) },
+              { key: 'totalCost', label: 'Total', align: 'right', render: (r) => formatINR(r.totalCost) },
+              { key: 'filledAt', label: 'Filled', render: (r) => formatDateIST(r.filledAt) },
+              {
+                key: 'sync',
+                label: '',
+                align: 'right',
+                render: (r) => (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={syncFuelMut.isPending && syncFuelMut.variables === r.id}
+                    onClick={() => syncFuelMut.mutate(r.id)}
+                  >
+                    Sync to Expense
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
 
       <FilterBar>
         <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder="Search expense #, vendor, source..." />
