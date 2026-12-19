@@ -25,6 +25,7 @@ const cleanup = {
   equipmentTypeIds: [],
   groupRateIds: [],
   rateHistoryIds: [],
+  createdServiceIds: [],
   expenseIds: [],
   restoredServices: [],
 };
@@ -85,6 +86,13 @@ after(async () => {
   }
   if (cleanup.rateHistoryIds.length) {
     await prisma.rentalRateHistory.deleteMany({ where: { id: { in: cleanup.rateHistoryIds } } });
+  }
+  if (cleanup.createdServiceIds.length) {
+    await prisma.rentalRateHistory.deleteMany({ where: { serviceId: { in: cleanup.createdServiceIds } } });
+    await prisma.$executeRawUnsafe(
+      `DELETE FROM "rental_services" WHERE id = ANY($1::uuid[])`,
+      cleanup.createdServiceIds
+    );
   }
   if (cleanup.groupRateIds.length) {
     await prisma.$executeRawUnsafe(
@@ -338,5 +346,92 @@ describe('Dharti ERP — Super Admin Restructure (Master Data, Pricing & Governa
       body: { groupId: crypto.randomUUID(), serviceId: crypto.randomUUID(), agreedRate: 500, billingUnit: 'PER_ACRE' },
     });
     assert.equal(f3.status, 403);
+  });
+
+  it('ADM-8. Auto-generated ABC_XYZ_0XX village codes, MP/Gujarat locations, auto codes & Add Rental Pricing', async () => {
+    // 1. Locations catalog returns only Madhya Pradesh & Gujarat
+    const loc = await api('/admin/master-data/locations', { token: adminToken });
+    assert.equal(loc.status, 200);
+    assert.deepEqual(loc.body.data.states, ['Madhya Pradesh', 'Gujarat']);
+    assert.ok(loc.body.data.districtsByState['Madhya Pradesh'].includes('Indore'));
+    assert.ok(loc.body.data.districtsByState.Gujarat.includes('Ahmedabad'));
+
+    // Unsupported state rejected
+    const badState = await api('/admin/master-data/villages', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'PuneTest', state: 'Maharashtra', district: 'Pune' },
+    });
+    assert.equal(badState.status, 400);
+
+    // 2. Auto-generated sequential village codes (ABC_XYZ_0XX)
+    const v1 = await api('/admin/master-data/villages', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: `Zqv${RUN_TAG}`, state: 'Gujarat', district: 'Ahmedabad' },
+    });
+    assert.equal(v1.status, 201, JSON.stringify(v1.body));
+    cleanup.villageIds.push(v1.body.data.id);
+    assert.match(v1.body.data.code, /^ZQV_AHM_\d{3}$/);
+
+    const v2 = await api('/admin/master-data/villages', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: `Zqvw${RUN_TAG}`, state: 'Gujarat', district: 'Ahmedabad' },
+    });
+    assert.equal(v2.status, 201, JSON.stringify(v2.body));
+    cleanup.villageIds.push(v2.body.data.id);
+    assert.match(v2.body.data.code, /^ZQV_AHM_\d{3}$/);
+    const n1 = Number(v1.body.data.code.split('_')[2]);
+    const n2 = Number(v2.body.data.code.split('_')[2]);
+    assert.equal(n2, n1 + 1);
+
+    // 3. Auto-generated codes for season, crop, equipment category
+    const sAuto = await api('/admin/master-data/seasons', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: `Auto Season ${RUN_TAG}`, startMonthDay: '07-01', endMonthDay: '09-30' },
+    });
+    assert.equal(sAuto.status, 201, JSON.stringify(sAuto.body));
+    cleanup.seasonIds.push(sAuto.body.data.id);
+    assert.ok(sAuto.body.data.code);
+
+    const cAuto = await api('/admin/master-data/crops', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: `Auto Crop ${RUN_TAG}`, seasonId: sAuto.body.data.id },
+    });
+    assert.equal(cAuto.status, 201, JSON.stringify(cAuto.body));
+    cleanup.cropIds.push(cAuto.body.data.id);
+    assert.ok(cAuto.body.data.code);
+
+    const etAuto = await api('/admin/master-data/equipment-categories', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: `Auto Cat ${RUN_TAG}`, category: 'ATTACHMENT' },
+    });
+    assert.equal(etAuto.status, 201, JSON.stringify(etAuto.body));
+    cleanup.equipmentTypeIds.push(etAuto.body.data.id);
+    assert.ok(etAuto.body.data.code.startsWith('ET_'));
+
+    // 4. Add Rental Pricing (POST /admin/pricing/services)
+    const rs = await api('/admin/pricing/services', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: `Laser Leveler ${RUN_TAG}`,
+        billingUnit: 'PER_HOUR',
+        standardRate: 1200,
+        defaultDepositAmount: 500,
+        includesOperator: true,
+        includesFuel: false,
+        changeReason: 'New seasonal service pricing',
+      },
+    });
+    assert.equal(rs.status, 201, JSON.stringify(rs.body));
+    cleanup.createdServiceIds.push(rs.body.data.service.id);
+    assert.equal(rs.body.data.service.standardRate, 1200);
+    assert.equal(rs.body.data.service.defaultDepositAmount, 500);
+    assert.ok(rs.body.data.historyEntry.id);
   });
 });

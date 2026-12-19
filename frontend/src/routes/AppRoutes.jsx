@@ -18,7 +18,6 @@ import RentalPricingPage from '../pages/admin/RentalPricingPage.jsx';
 import GroupPricingPage from '../pages/admin/GroupPricingPage.jsx';
 import UsersPage from '../pages/admin/UsersPage.jsx';
 import RolesPage from '../pages/admin/RolesPage.jsx';
-import SettingsPage from '../pages/admin/SettingsPage.jsx';
 import AuditLogsPage from '../pages/admin/AuditLogsPage.jsx';
 
 import FinanceDashboardPage from '../pages/finance/FinanceDashboardPage.jsx';
@@ -230,14 +229,6 @@ export function AppRoutes() {
         element={
           <ProtectedShell permissions={['admin:settings:read']}>
             <GroupPricingPage />
-          </ProtectedShell>
-        }
-      />
-      <Route
-        path="/admin/settings"
-        element={
-          <ProtectedShell permissions={['admin:settings:read']}>
-            <SettingsPage />
           </ProtectedShell>
         }
       />

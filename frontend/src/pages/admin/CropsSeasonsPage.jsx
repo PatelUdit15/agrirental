@@ -18,8 +18,8 @@ import {
 } from '../../components/shared/index.js';
 import { extractErrorMessage } from '../../utils/format.js';
 
-const EMPTY_SEASON = { code: '', name: '', startMonthDay: '06-01', endMonthDay: '10-31', description: '', isActive: true };
-const EMPTY_CROP = { code: '', name: '', seasonId: '', notes: '', isActive: true };
+const EMPTY_SEASON = { name: '', startMonthDay: '06-01', endMonthDay: '10-31', description: '', isActive: true };
+const EMPTY_CROP = { name: '', seasonId: '', notes: '', isActive: true };
 
 export default function CropsSeasonsPage() {
   const { user } = useAuth();
@@ -112,12 +112,11 @@ export default function CropsSeasonsPage() {
               data={seasons}
               emptyTitle="No seasons configured"
               columns={[
-                { key: 'code', label: 'Code' },
                 { key: 'name', label: 'Season Name' },
-                { key: 'startMonthDay', label: 'Start (MM-DD)' },
-                { key: 'endMonthDay', label: 'End (MM-DD)' },
+                { key: 'startMonthDay', label: 'Start Date (MM-DD)' },
+                { key: 'endMonthDay', label: 'End Date (MM-DD)' },
                 { key: 'crops', label: 'Crops Count', align: 'right', render: (r) => r._count?.crops ?? r.crops?.length ?? 0 },
-                { key: 'description', label: 'Notes', render: (r) => r.description || '—' },
+                { key: 'description', label: 'Description', render: (r) => r.description || '—' },
                 { key: 'isActive', label: 'Status', render: (r) => <StatusBadge status={r.isActive ? 'ACTIVE' : 'INACTIVE'} /> },
                 ...(canWrite
                   ? [
@@ -133,7 +132,6 @@ export default function CropsSeasonsPage() {
                             onClick={() => {
                               setEditingSeason(r);
                               setSeasonForm({
-                                code: r.code,
                                 name: r.name,
                                 startMonthDay: r.startMonthDay,
                                 endMonthDay: r.endMonthDay,
@@ -167,7 +165,6 @@ export default function CropsSeasonsPage() {
               data={crops}
               emptyTitle="No crops configured"
               columns={[
-                { key: 'code', label: 'Code' },
                 { key: 'name', label: 'Crop Name' },
                 { key: 'season', label: 'Associated Season', render: (r) => r.season?.name || '—' },
                 { key: 'notes', label: 'Notes', render: (r) => r.notes || '—' },
@@ -186,7 +183,6 @@ export default function CropsSeasonsPage() {
                             onClick={() => {
                               setEditingCrop(r);
                               setCropForm({
-                                code: r.code,
                                 name: r.name,
                                 seasonId: r.seasonId,
                                 notes: r.notes || '',
@@ -217,12 +213,16 @@ export default function CropsSeasonsPage() {
             <Button variant="outline" onClick={() => { setSeasonModal(false); setEditingSeason(null); setSeasonForm(EMPTY_SEASON); }}>Cancel</Button>
             <Button
               loading={saveSeasonMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                if (!seasonForm.name.trim()) {
+                  toast.error('Season name is required');
+                  return;
+                }
                 saveSeasonMut.mutate({
                   id: editingSeason?.id || null,
-                  payload: { ...seasonForm, code: seasonForm.code.trim().toUpperCase(), name: seasonForm.name.trim(), description: seasonForm.description.trim() || null },
-                })
-              }
+                  payload: { ...seasonForm, name: seasonForm.name.trim(), description: seasonForm.description.trim() || null },
+                });
+              }}
             >
               {editingSeason ? 'Save Changes' : 'Create Season'}
             </Button>
@@ -230,10 +230,7 @@ export default function CropsSeasonsPage() {
         }
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Input label="Season Code" required value={seasonForm.code} onChange={(e) => setSeasonForm({ ...seasonForm, code: e.target.value })} placeholder="KHARIF" />
-            <Input label="Season Name" required value={seasonForm.name} onChange={(e) => setSeasonForm({ ...seasonForm, name: e.target.value })} placeholder="Kharif (Soybean)" />
-          </div>
+          <Input label="Season Name" required value={seasonForm.name} onChange={(e) => setSeasonForm({ ...seasonForm, name: e.target.value })} placeholder="Kharif (Soybean)" />
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input label="Start (MM-DD)" required value={seasonForm.startMonthDay} onChange={(e) => setSeasonForm({ ...seasonForm, startMonthDay: e.target.value })} placeholder="06-01" />
             <Input label="End (MM-DD)" required value={seasonForm.endMonthDay} onChange={(e) => setSeasonForm({ ...seasonForm, endMonthDay: e.target.value })} placeholder="10-31" />
@@ -257,13 +254,17 @@ export default function CropsSeasonsPage() {
             <Button
               loading={saveCropMut.isPending}
               onClick={() => {
+                if (!cropForm.name.trim()) {
+                  toast.error('Crop name is required');
+                  return;
+                }
                 if (!cropForm.seasonId) {
                   toast.error('Please select a farming season');
                   return;
                 }
                 saveCropMut.mutate({
                   id: editingCrop?.id || null,
-                  payload: { ...cropForm, code: cropForm.code.trim().toUpperCase(), name: cropForm.name.trim(), notes: cropForm.notes.trim() || null },
+                  payload: { ...cropForm, name: cropForm.name.trim(), notes: cropForm.notes.trim() || null },
                 });
               }}
             >
@@ -273,10 +274,7 @@ export default function CropsSeasonsPage() {
         }
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Input label="Crop Code" required value={cropForm.code} onChange={(e) => setCropForm({ ...cropForm, code: e.target.value })} placeholder="SOYBEAN" />
-            <Input label="Crop Name" required value={cropForm.name} onChange={(e) => setCropForm({ ...cropForm, name: e.target.value })} placeholder="Soybean" />
-          </div>
+          <Input label="Crop Name" required value={cropForm.name} onChange={(e) => setCropForm({ ...cropForm, name: e.target.value })} placeholder="Soybean" />
           <Select
             label="Associated Season"
             required

@@ -51,6 +51,112 @@ export async function listRentalServices() {
   };
 }
 
+export async function createRentalService({ data, req }) {
+  const rate = roundMoney(data.standardRate);
+  const depositStr =
+    data.defaultDepositAmount !== null && data.defaultDepositAmount !== undefined
+      ? roundMoney(data.defaultDepositAmount).toFixed(2)
+      : null;
+  const prodStr =
+    data.productivityPerHour !== null && data.productivityPerHour !== undefined
+      ? Number(data.productivityPerHour).toFixed(2)
+      : null;
+  const effectiveFrom = data.effectiveFrom ? new Date(data.effectiveFrom) : null;
+  const id = crypto.randomUUID();
+
+  return prisma.$transaction(async (tx) => {
+    const slug = data.name
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'SERVICE';
+    const baseCode = data.code ? data.code.toUpperCase() : `SVC-${slug}`;
+    const existingCodes = await tx.$queryRaw`
+      SELECT code FROM "rental_services" WHERE UPPER(code) LIKE ${baseCode + '%'}
+    `;
+    const used = new Set(existingCodes.map((r) => String(r.code).toUpperCase()));
+    let code = baseCode;
+    let seq = 2;
+    while (used.has(code)) {
+      if (data.code) {
+        throw Errors.conflict(`Rental service code "${baseCode}" already exists.`, 'DUPLICATE_RENTAL_SERVICE');
+      }
+      code = `${baseCode}-${seq}`;
+      seq += 1;
+    }
+
+    const inserted = await tx.$queryRaw`
+      INSERT INTO "rental_services" (
+        id, code, name, description, billing_unit, standard_rate,
+        includes_operator, includes_fuel, default_deposit_amount,
+        productivity_per_hour, default_setup_minutes, is_rate_configured,
+        is_active, created_at, updated_at
+      )
+      VALUES (
+        ${id}::uuid, ${code}, ${data.name}, ${data.description || null},
+        ${data.billingUnit}::service_billing_unit, ${rate.toFixed(2)}::numeric,
+        ${Boolean(data.includesOperator)}, ${Boolean(data.includesFuel)},
+        ${depositStr}::numeric, ${prodStr}::numeric,
+        ${Number(data.defaultSetupMinutes ?? 15)}::int, true,
+        ${Boolean(data.isActive ?? true)}, NOW(), NOW()
+      )
+      RETURNING id, code, name, description, billing_unit::text AS "billingUnit",
+                standard_rate::text AS "standardRate",
+                includes_operator AS "includesOperator",
+                includes_fuel AS "includesFuel",
+                default_deposit_amount::text AS "defaultDepositAmount",
+                productivity_per_hour::text AS "productivityPerHour",
+                default_setup_minutes AS "defaultSetupMinutes",
+                is_rate_configured AS "isRateConfigured",
+                is_active AS "isActive",
+                created_at AS "createdAt", updated_at AS "updatedAt"
+    `;
+
+    const historyRow = await tx.rentalRateHistory.create({
+      data: {
+        serviceId: id,
+        serviceCode: code,
+        serviceName: data.name,
+        previousRate: null,
+        newRate: rate,
+        billingUnit: data.billingUnit,
+        previousDeposit: null,
+        newDeposit: depositStr !== null ? roundMoney(depositStr) : null,
+        effectiveFrom: effectiveFrom || new Date(),
+        changeReason: data.changeReason || 'Initial rental service rate added',
+        changedById: req.user.id,
+        changedByEmail: req.user.email,
+      },
+    });
+
+    await recordAuditLog({
+      req,
+      module: 'pricing',
+      action: 'RENTAL_SERVICE_CREATED',
+      entityType: 'RentalService',
+      entityId: id,
+      afterData: {
+        code,
+        name: data.name,
+        billingUnit: data.billingUnit,
+        standardRate: rate.toFixed(2),
+        defaultDepositAmount: depositStr,
+      },
+      tx,
+    });
+
+    return {
+      service: {
+        ...inserted[0],
+        standardRate: Number(inserted[0].standardRate),
+        defaultDepositAmount: inserted[0].defaultDepositAmount !== null ? Number(inserted[0].defaultDepositAmount) : null,
+        productivityPerHour: inserted[0].productivityPerHour !== null ? Number(inserted[0].productivityPerHour) : null,
+      },
+      historyEntry: historyRow,
+    };
+  });
+}
+
 export async function updateRentalServiceRate({ id, data, req }) {
   const newRate = roundMoney(data.standardRate);
   const effectiveFrom = data.effectiveFrom ? new Date(data.effectiveFrom) : new Date();

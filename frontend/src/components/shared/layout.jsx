@@ -37,6 +37,9 @@ export function Sidebar({ mobileOpen, onClose }) {
 
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
         {NAV_GROUPS.map((group) => {
+          if (group.hideForRoles && group.hideForRoles.includes(user?.role)) {
+            return null;
+          }
           const visibleItems = group.items.filter(
             (item) =>
               (!item.roles || hasRole(user, item.roles)) &&

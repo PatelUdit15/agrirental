@@ -20,7 +20,6 @@ import { extractErrorMessage, formatINR, humanizeEnum } from '../../utils/format
 
 const CATEGORIES = ['HEAVY_MACHINE', 'ATTACHMENT', 'PORTABLE_TOOL'];
 const EMPTY_FORM = {
-  code: '',
   name: '',
   category: 'HEAVY_MACHINE',
   defaultIntervalHrs: '',
@@ -65,7 +64,7 @@ export default function EquipmentCategoriesPage() {
     <div>
       <PageHeader
         title="Equipment Categories"
-        subtitle="Admin configuration over shared equipment_types — physical tractors, attachments, and tools remain managed in Fleet / Inventory"
+        subtitle="Configure machine, attachment, and small-tool categories — physical units remain managed in Fleet / Inventory"
         actions={
           canWrite && (
             <Button icon={Plus} onClick={() => { setEditing(null); setForm(EMPTY_FORM); setModalOpen(true); }}>
@@ -84,9 +83,8 @@ export default function EquipmentCategoriesPage() {
           emptyIcon={Layers}
           emptyTitle="No equipment categories configured"
           columns={[
-            { key: 'code', label: 'Code' },
-            { key: 'name', label: 'Category Name' },
-            { key: 'category', label: 'Class', render: (r) => <StatusBadge status="INFO" label={humanizeEnum(r.category)} tone="info" /> },
+            { key: 'name', label: 'Category' },
+            { key: 'category', label: 'Equipment Group', render: (r) => <StatusBadge status="INFO" label={humanizeEnum(r.category)} tone="info" /> },
             { key: 'requiresOperator', label: 'Needs Operator', render: (r) => (r.requiresOperator ? 'Yes' : 'No') },
             { key: 'defaultIntervalHrs', label: 'Service Interval', align: 'right', render: (r) => (r.defaultIntervalHrs ? `${Number(r.defaultIntervalHrs)} hrs` : '—') },
             { key: 'defaultDailyRate', label: 'Default Daily Rate', align: 'right', render: (r) => (r.defaultDailyRate ? formatINR(r.defaultDailyRate) : '—') },
@@ -107,7 +105,6 @@ export default function EquipmentCategoriesPage() {
                         onClick={() => {
                           setEditing(r);
                           setForm({
-                            code: r.code,
                             name: r.name,
                             category: r.category,
                             defaultIntervalHrs: r.defaultIntervalHrs !== null ? String(r.defaultIntervalHrs) : '',
@@ -139,11 +136,14 @@ export default function EquipmentCategoriesPage() {
             <Button variant="outline" onClick={() => { setModalOpen(false); setEditing(null); setForm(EMPTY_FORM); }}>Cancel</Button>
             <Button
               loading={saveMut.isPending}
-              onClick={() =>
+              onClick={() => {
+                if (!form.name.trim()) {
+                  toast.error('Category name is required');
+                  return;
+                }
                 saveMut.mutate({
                   id: editing?.id || null,
                   payload: {
-                    code: form.code.trim().toUpperCase(),
                     name: form.name.trim(),
                     category: form.category,
                     defaultIntervalHrs: form.defaultIntervalHrs === '' ? null : Number(form.defaultIntervalHrs),
@@ -153,8 +153,8 @@ export default function EquipmentCategoriesPage() {
                     description: form.description.trim() || null,
                     isActive: form.isActive,
                   },
-                })
-              }
+                });
+              }}
             >
               {editing ? 'Save Changes' : 'Create Category'}
             </Button>
@@ -163,10 +163,9 @@ export default function EquipmentCategoriesPage() {
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Input label="Code" required value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="ET-STRAW-REAPER" />
-            <Input label="Name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Straw Reaper" />
+            <Input label="Category Name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Straw Reaper" />
+            <Select label="Equipment Group" required value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} options={CATEGORIES.map((c) => ({ value: c, label: humanizeEnum(c) }))} />
           </div>
-          <Select label="Equipment Class" required value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} options={CATEGORIES.map((c) => ({ value: c, label: humanizeEnum(c) }))} />
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Input label="Service Interval (hrs)" type="number" value={form.defaultIntervalHrs} onChange={(e) => setForm({ ...form, defaultIntervalHrs: e.target.value })} />
             <Input label="Default Daily Rate (₹)" type="number" step="0.01" value={form.defaultDailyRate} onChange={(e) => setForm({ ...form, defaultDailyRate: e.target.value })} />

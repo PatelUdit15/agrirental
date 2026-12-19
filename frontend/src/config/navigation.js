@@ -2,7 +2,6 @@ import {
   LayoutDashboard,
   Users,
   ShieldCheck,
-  Settings,
   ScrollText,
   IndianRupee,
   FileText,
@@ -140,12 +139,6 @@ export const NAV_GROUPS = [
         permissions: ['admin:roles:read'],
       },
       {
-        label: 'System Settings',
-        to: '/admin/settings',
-        icon: Settings,
-        permissions: ['admin:settings:read'],
-      },
-      {
         label: 'Audit Logs',
         to: '/admin/audit-logs',
         icon: ScrollText,
@@ -243,6 +236,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Operator Portal',
+    hideForRoles: ['SUPER_ADMIN'],
     items: [
       {
         label: 'Operator Dashboard',
@@ -294,6 +288,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Inventory',
+    hideForRoles: ['SUPER_ADMIN'],
     items: [
       { label: 'Inventory Dashboard', to: '/inventory/dashboard', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
       { label: 'Equipment Master', to: '/equipment', icon: Tractor, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
@@ -303,6 +298,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Portable Tools',
+    hideForRoles: ['SUPER_ADMIN'],
     items: [
       { label: 'Tool Inventory', to: '/tools', icon: Package, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
       { label: 'Tool Rentals', to: '/tool-rentals', icon: ClipboardList, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
@@ -312,6 +308,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Fuel & Maintenance',
+    hideForRoles: ['SUPER_ADMIN'],
     items: [
       { label: 'Fuel Logs', to: '/fuel-logs', icon: Fuel, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
       { label: 'Maintenance Due', to: '/maintenance', icon: Wrench, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
@@ -321,6 +318,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Spares & Purchasing',
+    hideForRoles: ['SUPER_ADMIN'],
     items: [
       { label: 'Spare Parts', to: '/spare-parts', icon: Boxes, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
       { label: 'Stock Movements', to: '/stock-movements', icon: ArrowLeftRight, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
@@ -332,6 +330,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Mechanic Workspace',
+    hideForRoles: ['SUPER_ADMIN'],
     items: [
       { label: 'Mechanic Dashboard', to: '/mechanic/dashboard', icon: Wrench, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
       { label: 'Repair Tasks', to: '/mechanic/repairs', icon: ClipboardList, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },

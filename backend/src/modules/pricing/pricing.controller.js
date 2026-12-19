@@ -7,6 +7,11 @@ export const getRentalServices = asyncHandler(async (_req, res) => {
   return sendSuccess(res, data, 'Rental services and rate history loaded');
 });
 
+export const createRentalService = asyncHandler(async (req, res) => {
+  const result = await svc.createRentalService({ data: req.body, req });
+  return sendSuccess(res, result, 'Rental service and pricing added', 201);
+});
+
 export const updateRentalServiceRate = asyncHandler(async (req, res) => {
   const result = await svc.updateRentalServiceRate({ id: req.params.id, data: req.body, req });
   return sendSuccess(res, result, 'Rental service rate updated; historical rate snapshot preserved');

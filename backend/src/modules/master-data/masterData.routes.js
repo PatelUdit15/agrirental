@@ -21,6 +21,9 @@ import {
 const router = Router();
 router.use(authenticate);
 
+// Locations catalog (Madhya Pradesh & Gujarat districts)
+router.get('/locations', requirePermissions('admin:settings:read'), ctrl.getLocations);
+
 // Villages (reuses live `villages` + `village_travel_times`)
 router.get('/villages', requirePermissions('admin:settings:read'), ctrl.getVillages);
 router.post('/villages', requirePermissions('admin:settings:write'), validate({ body: createVillageSchema }), ctrl.createVillage);

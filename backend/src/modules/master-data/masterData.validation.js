@@ -16,12 +16,14 @@ const optionalFiniteNonNeg = (label, max = 999999999.99) =>
     z.coerce.number().finite(`${label} must be finite`).min(0, `${label} must be >= 0`).max(max).nullable()
   );
 
+export const ALLOWED_STATES = ['Madhya Pradesh', 'Gujarat'];
+
 export const createVillageSchema = z.object({
-  code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9_-]+$/, 'Code must be alphanumeric with - or _'),
+  code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9_-]+$/, 'Code must be alphanumeric with - or _').optional(),
   name: z.string().trim().min(2).max(120),
   district: z.string().trim().min(2).max(100).default('Indore'),
   tehsil: z.string().trim().max(100).optional().nullable(),
-  state: z.string().trim().min(2).max(100).default('Madhya Pradesh'),
+  state: z.enum(ALLOWED_STATES, { errorMap: () => ({ message: 'State must be Madhya Pradesh or Gujarat' }) }).default('Madhya Pradesh'),
   pincode: z.string().trim().max(12).optional().nullable(),
   distanceKm: optionalFiniteNonNeg('Distance (km)', 2000),
   travelMinutes: z.preprocess(
@@ -61,7 +63,7 @@ export const convertAreaSchema = z.object({
 const MONTH_DAY_RE = /^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 
 export const createSeasonSchema = z.object({
-  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/),
+  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/).optional(),
   name: z.string().trim().min(2).max(120),
   startMonthDay: z.string().trim().regex(MONTH_DAY_RE, 'Use MM-DD format'),
   endMonthDay: z.string().trim().regex(MONTH_DAY_RE, 'Use MM-DD format'),
@@ -74,7 +76,7 @@ export const createSeasonSchema = z.object({
 export const updateSeasonSchema = createSeasonSchema.partial();
 
 export const createCropSchema = z.object({
-  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/),
+  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/).optional(),
   name: z.string().trim().min(2).max(120),
   seasonId: z.string().uuid('Valid season UUID required'),
   notes: z.string().trim().max(500).optional().nullable(),
@@ -84,7 +86,7 @@ export const createCropSchema = z.object({
 export const updateCropSchema = createCropSchema.partial();
 
 export const createEquipmentCategorySchema = z.object({
-  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/),
+  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/).optional(),
   name: z.string().trim().min(2).max(120),
   category: z.enum(EQUIPMENT_CATEGORIES),
   defaultIntervalHrs: optionalFiniteNonNeg('Service interval (hrs)', 100000),
