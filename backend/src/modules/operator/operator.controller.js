@@ -1,18 +1,11 @@
-import path from 'node:path';
-import fs from 'node:fs';
-import { prisma } from '../../config/db.js';
-import { ROLES } from '../../config/constants.js';
+import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
 import { Errors } from '../../shared/AppError.js';
 import { sendSuccess } from '../../shared/apiResponse.js';
 import { asyncHandler } from '../../shared/codeGen.js';
+import { isCloudinaryConfigured, uploadBufferToCloudinary } from '../../shared/cloudinary.js';
 import * as svc from './operator.service.js';
 import { getJobCompletionContract } from './operator.publicService.js';
-
-export const authorizeJobAccess = asyncHandler(async (req, _res, next) => {
-  await svc.loadAuthorizedJob(req.params.id, req.user);
-  next();
-});
 
 export const getDashboard = asyncHandler(async (req, res) => {
   const data = await svc.getOperatorDashboard(req.user);
@@ -29,14 +22,46 @@ export const getJobDetail = asyncHandler(async (req, res) => {
   return sendSuccess(res, data, 'Job details loaded');
 });
 
-export const transitionJob = asyncHandler(async (req, res) => {
-  const data = await svc.transitionJob({
+export const submitInspection = asyncHandler(async (req, res) => {
+  const data = await svc.submitInspection({
     jobId: req.params.id,
     data: req.body,
     user: req.user,
     req,
   });
+  return sendSuccess(res, data, 'Pre-job equipment inspection recorded', 201);
+});
+
+export const transitionJob = asyncHandler(async (req, res) => {
+  const idempotencyKey = req.body.idempotencyKey || req.headers['idempotency-key'] || null;
+  const data = await svc.transitionJob({
+    jobId: req.params.id,
+    data: { ...req.body, idempotencyKey },
+    user: req.user,
+    req,
+  });
   return sendSuccess(res, data, `Job transitioned to ${req.body.toStatus}`);
+});
+
+export const pauseJob = asyncHandler(async (req, res) => {
+  const idempotencyKey = req.body.idempotencyKey || req.headers['idempotency-key'] || null;
+  const data = await svc.pauseJob({
+    jobId: req.params.id,
+    data: { ...req.body, idempotencyKey },
+    user: req.user,
+    req,
+  });
+  return sendSuccess(res, data, 'Job paused and downtime started', 201);
+});
+
+export const resumeFromPause = asyncHandler(async (req, res) => {
+  const data = await svc.resumeFromPause({
+    jobId: req.params.id,
+    data: req.body,
+    user: req.user,
+    req,
+  });
+  return sendSuccess(res, data, 'Job resumed from pause');
 });
 
 export const recordMeterReading = asyncHandler(async (req, res) => {
@@ -81,21 +106,11 @@ export const recordAreaMeasurement = asyncHandler(async (req, res) => {
   return sendSuccess(res, data, 'Actual area measurement recorded');
 });
 
-export const reviewAreaMeasurement = asyncHandler(async (req, res) => {
-  const data = await svc.reviewAreaMeasurement({
-    jobId: req.params.id,
-    measurementId: req.params.measurementId,
-    data: req.body,
-    user: req.user,
-    req,
-  });
-  return sendSuccess(res, data, `Area measurement ${req.body.decision.toLowerCase()}`);
-});
-
 export const recordDowntime = asyncHandler(async (req, res) => {
+  const idempotencyKey = req.body.idempotencyKey || req.headers['idempotency-key'] || null;
   const data = await svc.recordDowntime({
     jobId: req.params.id,
-    data: req.body,
+    data: { ...req.body, idempotencyKey },
     user: req.user,
     req,
   });
@@ -113,30 +128,77 @@ export const approveDowntime = asyncHandler(async (req, res) => {
   return sendSuccess(res, data, `Downtime ${req.body.approvalStatus.toLowerCase()}`);
 });
 
+export const approveWorkHours = asyncHandler(async (req, res) => {
+  const data = await svc.approveWorkHours({
+    jobId: req.params.id,
+    data: req.body,
+    user: req.user,
+    req,
+  });
+  return sendSuccess(res, data, 'Operator payable hours approved');
+});
+
+export const getMediaStatus = asyncHandler(async (_req, res) => {
+  const active = isCloudinaryConfigured();
+  return sendSuccess(
+    res,
+    {
+      provider: 'CLOUDINARY',
+      cloudinaryConfigured: active,
+      folder: active ? env.CLOUDINARY_FOLDER : null,
+    },
+    active
+      ? 'Cloudinary media storage is active'
+      : 'CLOUDINARY_URL is not configured in backend/.env'
+  );
+});
+
 export const uploadJobPhotoFile = asyncHandler(async (req, res) => {
+  await svc.loadAuthorizedJob(req.params.id, req.user);
   if (!req.file) {
     throw Errors.badRequest('Photo file is required', 'FILE_REQUIRED');
   }
-  const fileUrl = `/api/v1/operator/uploads/${path.basename(req.file.filename)}`;
-  try {
-    const photo = await svc.addJobPhoto({
-      jobId: req.params.id,
-      data: {
-        category: req.body.category || 'FIELD_COMPLETION',
-        fileUrl,
-        fileName: req.file.originalname,
-        mimeType: req.file.mimetype,
-        sizeBytes: req.file.size,
-        caption: req.body.caption || null,
-      },
-      user: req.user,
-      req,
-    });
-    return sendSuccess(res, photo, 'Photo uploaded successfully', 201);
-  } catch (err) {
-    await fs.promises.unlink(req.file.path).catch(() => {});
-    throw err;
+  if (!isCloudinaryConfigured()) {
+    throw Errors.badRequest(
+      'Cloudinary is not configured. Set CLOUDINARY_URL in backend/.env and restart the server.',
+      'CLOUDINARY_NOT_CONFIGURED'
+    );
   }
+
+  const fileBuffer = req.file.buffer;
+  const sha256Hash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+  const category = req.body.category || 'FIELD_COMPLETION';
+
+  const uploaded = await uploadBufferToCloudinary({
+    buffer: fileBuffer,
+    folder: `jobs/${req.params.id}/${category.toLowerCase()}`,
+    originalName: req.file.originalname,
+    tags: ['operator-job', category.toLowerCase()],
+  });
+
+  const photo = await svc.addJobPhoto({
+    jobId: req.params.id,
+    data: {
+      equipmentId: req.body.equipmentId || null,
+      category,
+      fileUrl: uploaded.secureUrl,
+      fileName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      sizeBytes: req.file.size,
+      caption: req.body.caption || null,
+      capturedAt: req.body.capturedAt || null,
+      sha256Hash,
+    },
+    user: req.user,
+    req,
+  });
+
+  return sendSuccess(
+    res,
+    { ...photo, storageProvider: 'CLOUDINARY', publicId: uploaded.publicId },
+    'Photo uploaded to Cloudinary successfully',
+    201
+  );
 });
 
 export const addJobPhotoMetadata = asyncHandler(async (req, res) => {
@@ -149,33 +211,14 @@ export const addJobPhotoMetadata = asyncHandler(async (req, res) => {
   return sendSuccess(res, photo, 'Photo metadata recorded', 201);
 });
 
-export const serveUploadedFile = asyncHandler(async (req, res) => {
-  const rawName = String(req.params.filename || '');
-  const safeName = path.basename(rawName);
-  if (!safeName || safeName !== rawName || safeName.includes('\0') || safeName === '.' || safeName === '..') {
-    throw Errors.badRequest('Invalid filename');
-  }
-
-  const uploadRoot = path.resolve(env.UPLOAD_DIR);
-  const fullPath = path.resolve(uploadRoot, safeName);
-  if (!fullPath.startsWith(uploadRoot + path.sep)) {
-    throw Errors.forbidden('Access denied', 'INVALID_FILE_PATH');
-  }
-
-  const privilegedRoles = new Set([ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.ACCOUNTANT]);
-  if (!privilegedRoles.has(req.user.role)) {
-    const fileUrl = `/api/v1/operator/uploads/${safeName}`;
-    const photo = await prisma.jobPhoto.findFirst({ where: { fileUrl } });
-    if (!photo) {
-      throw Errors.forbidden('You are not authorized to access this file', 'FILE_ACCESS_DENIED');
-    }
-    await svc.loadAuthorizedJob(photo.jobId, req.user);
-  }
-
-  if (!fs.existsSync(fullPath)) {
-    throw Errors.notFound('Uploaded file not found');
-  }
-  return res.sendFile(fullPath);
+export const requestVerificationOtp = asyncHandler(async (req, res) => {
+  const data = await svc.requestVerificationOtp({
+    jobId: req.params.id,
+    data: req.body,
+    user: req.user,
+    req,
+  });
+  return sendSuccess(res, data, data.message || 'Verification OTP issued by company');
 });
 
 export const submitVerification = asyncHandler(async (req, res) => {
@@ -199,19 +242,21 @@ export const resolveDispute = asyncHandler(async (req, res) => {
 });
 
 export const submitFuel = asyncHandler(async (req, res) => {
+  const idempotencyKey = req.body.idempotencyKey || req.headers['idempotency-key'] || null;
   const data = await svc.submitFuelEntry({
     jobId: req.params.id,
-    data: req.body,
+    data: { ...req.body, idempotencyKey },
     user: req.user,
     req,
   });
-  return sendSuccess(res, data, 'Fuel entry submitted via Rohit adapter', 201);
+  return sendSuccess(res, data, 'Fuel entry submitted via Rohit fuel service', data.deduplicated ? 200 : 201);
 });
 
 export const reportBreakdown = asyncHandler(async (req, res) => {
+  const idempotencyKey = req.body.idempotencyKey || req.headers['idempotency-key'] || null;
   const data = await svc.reportBreakdown({
     jobId: req.params.id,
-    data: req.body,
+    data: { ...req.body, idempotencyKey },
     user: req.user,
     req,
   });
@@ -245,8 +290,18 @@ export const getCompletionContract = asyncHandler(async (req, res) => {
 });
 
 export const getHistory = asyncHandler(async (req, res) => {
-  const data = await svc.getOperatorHistory(req.user);
+  const data = await svc.getOperatorHistory(req.user, req.query);
   return sendSuccess(res, data, 'Operator job history loaded');
+});
+
+export const getWorkHours = asyncHandler(async (req, res) => {
+  const data = await svc.getOperatorWorkHours(req.user, req.query);
+  return sendSuccess(res, data, 'Operator working hours loaded');
+});
+
+export const getNotifications = asyncHandler(async (req, res) => {
+  const data = await svc.getOperatorNotifications(req.user);
+  return sendSuccess(res, data, 'Operator notifications loaded');
 });
 
 export const getProfile = asyncHandler(async (req, res) => {

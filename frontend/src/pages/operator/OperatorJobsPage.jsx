@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { MapPin, Tractor, ArrowRight } from 'lucide-react';
@@ -26,12 +26,20 @@ const STATUS_FILTERS = [
 
 export default function OperatorJobsPage() {
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const { data: jobs, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['operator', 'jobs', statusFilter, search],
-    queryFn: () => operatorApi.listJobs({ status: statusFilter || undefined, search: search || undefined }),
+    queryKey: ['operator', 'jobs', statusFilter, debouncedSearch],
+    queryFn: () => operatorApi.listJobs({ status: statusFilter || undefined, search: debouncedSearch || undefined }),
   });
+
+  const hasActiveFilter = Boolean(debouncedSearch || statusFilter);
 
   return (
     <div className="space-y-4">
@@ -49,6 +57,8 @@ export default function OperatorJobsPage() {
         />
         <div className="w-full sm:w-56">
           <Select
+            id="operator-jobs-status-filter"
+            name="status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             options={STATUS_FILTERS}
@@ -64,8 +74,12 @@ export default function OperatorJobsPage() {
       ) : !jobs || jobs.length === 0 ? (
         <EmptyState
           icon={Tractor}
-          title="No assigned jobs match your filter"
-          description="Try clearing your search or status filter."
+          title={hasActiveFilter ? 'No assigned jobs match your filter' : 'No assigned jobs yet'}
+          description={
+            hasActiveFilter
+              ? 'Try clearing your search or status filter.'
+              : 'New field jobs assigned to you by the Fleet Manager will appear here.'
+          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

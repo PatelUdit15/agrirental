@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Phone, MapPin, Tractor, ArrowRight, Wrench, Fuel, ClipboardCheck } from 'lucide-react';
+import { Phone, MapPin, Tractor, ArrowRight, Wrench, Clock, ClipboardCheck } from 'lucide-react';
 import {
   PageHeader,
   StatusBadge,
@@ -148,14 +148,9 @@ export default function OperatorJobDetailPage() {
                 Farmer Verify
               </Button>
             </Link>
-            <Link to={`/operator/jobs/${job.id}/fuel`}>
-              <Button variant="outline" className="w-full min-h-[44px]" icon={Fuel}>
-                Log Fuel
-              </Button>
-            </Link>
-            <Link to={`/operator/jobs/${job.id}/breakdown`}>
-              <Button variant="danger" className="w-full min-h-[44px]" icon={Wrench}>
-                Breakdown
+            <Link to={`/operator/jobs/${job.id}/execute?step=pause`} className="col-span-2">
+              <Button variant="outline" className="w-full min-h-[44px]" icon={Clock}>
+                Pause / Breakdown / Fuel (Step 4)
               </Button>
             </Link>
           </div>

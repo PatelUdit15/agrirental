@@ -128,11 +128,13 @@ export function Textarea({ label, error, rows = 3, className = '', id, required,
 }
 
 // 5. SearchInput
-export function SearchInput({ value, onChange, placeholder = 'Search...', className = '' }) {
+export function SearchInput({ value, onChange, placeholder = 'Search...', className = '', id = 'search-input', name = 'search' }) {
   return (
     <div className={`relative w-full max-w-sm ${className}`}>
       <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
       <input
+        id={id}
+        name={name}
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}

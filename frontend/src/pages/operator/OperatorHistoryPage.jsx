@@ -1,21 +1,23 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { History, IndianRupee } from 'lucide-react';
+import { History, IndianRupee, Fuel, Wrench } from 'lucide-react';
 import {
   PageHeader,
   StatusBadge,
+  Select,
   LoadingSkeleton,
   EmptyState,
   ErrorState,
 } from '../../components/shared/index.js';
 import { operatorApi } from '../../modules/operator/operatorApi.js';
-import { formatDateIST, formatINRPrecise, extractErrorMessage } from '../../utils/format.js';
+import { formatDateIST, formatDateTimeIST, formatINRPrecise, extractErrorMessage } from '../../utils/format.js';
 
 export default function OperatorHistoryPage() {
+  const [period, setPeriod] = useState('season');
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['operator', 'history'],
-    queryFn: operatorApi.getHistory,
+    queryKey: ['operator', 'history', period],
+    queryFn: () => operatorApi.getHistory({ period }),
   });
 
   if (isLoading) return <LoadingSkeleton rows={4} />;
@@ -23,22 +25,47 @@ export default function OperatorHistoryPage() {
 
   const jobs = data?.jobs || [];
   const payrollItems = data?.payrollItems || [];
+  const fuelLogs = data?.fuelLogs || [];
+  const breakdowns = data?.breakdowns || [];
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Operator Job History"
-        subtitle="Completed and interrupted jobs, verified hours, and Daksh payroll status"
+        title="Operator Work History & Reports"
+        subtitle="Completed jobs, fuel submissions, breakdowns, and Daksh payroll status"
+        actions={
+          <div className="w-48">
+            <Select
+              id="operator-history-period"
+              name="period"
+              value={period}
+              onChange={(e) => setPeriod(e.target.value)}
+              options={[
+                { value: 'today', label: 'Today' },
+                { value: 'week', label: 'This Week' },
+                { value: 'season', label: 'This Season' },
+              ]}
+              className="min-h-[44px]"
+            />
+          </div>
+        }
       />
 
       <section className="rounded-card border border-border bg-card p-card space-y-3">
         <div className="flex items-center gap-2">
           <History className="h-5 w-5 text-primary" />
-          <h3 className="text-[16px] font-semibold text-ink">Completed & Interrupted Jobs ({jobs.length})</h3>
+          <h3 className="text-[16px] font-semibold text-ink">Jobs ({jobs.length})</h3>
         </div>
 
         {jobs.length === 0 ? (
-          <EmptyState title="No completed or interrupted jobs yet" description="Finished field work will appear here." />
+          <EmptyState
+            title="No jobs found for this period"
+            description={
+              period === 'season'
+                ? 'Completed, interrupted, and cancelled jobs will appear here once recorded.'
+                : 'Try switching to This Season to see older records.'
+            }
+          />
         ) : (
           <div className="space-y-3">
             {jobs.map((job) => {
@@ -81,6 +108,48 @@ export default function OperatorHistoryPage() {
           </div>
         )}
       </section>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section className="rounded-card border border-border bg-card p-card space-y-2.5">
+          <div className="flex items-center gap-2">
+            <Fuel className="h-4 w-4 text-primary" />
+            <h3 className="text-[15px] font-semibold text-ink">Fuel Submission History ({fuelLogs.length})</h3>
+          </div>
+          {fuelLogs.length === 0 ? (
+            <p className="text-[13px] text-muted">No fuel logs recorded.</p>
+          ) : (
+            fuelLogs.slice(0, 10).map((fl) => (
+              <div key={fl.id} className="rounded-btn border border-border bg-app-bg p-3 text-[12px] flex justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-ink">{fl.fuelLogCode} · {fl.equipment?.equipmentCode}</p>
+                  <p className="text-muted">{fl.litres} L · {formatINRPrecise(fl.totalCost)} · {formatDateTimeIST(fl.filledAt)}</p>
+                </div>
+                <StatusBadge status={fl.approvalStatus} />
+              </div>
+            ))
+          )}
+        </section>
+
+        <section className="rounded-card border border-border bg-card p-card space-y-2.5">
+          <div className="flex items-center gap-2">
+            <Wrench className="h-4 w-4 text-danger" />
+            <h3 className="text-[15px] font-semibold text-ink">Breakdown History ({breakdowns.length})</h3>
+          </div>
+          {breakdowns.length === 0 ? (
+            <p className="text-[13px] text-muted">No breakdown reports submitted.</p>
+          ) : (
+            breakdowns.slice(0, 10).map((b) => (
+              <div key={b.id} className="rounded-btn border border-border bg-app-bg p-3 text-[12px] flex justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-ink">{b.breakdownCode} · {b.equipment?.equipmentCode}</p>
+                  <p className="text-muted">{b.description}</p>
+                </div>
+                <StatusBadge status={b.repairTask?.status || b.severity} />
+              </div>
+            ))
+          )}
+        </section>
+      </div>
 
       {/* Payroll from Daksh's service */}
       <section className="rounded-card border border-border bg-card p-card space-y-3">

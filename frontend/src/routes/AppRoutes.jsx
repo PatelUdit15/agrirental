@@ -45,13 +45,13 @@ import OperatorDashboardPage from '../pages/operator/OperatorDashboardPage.jsx';
 import OperatorJobsPage from '../pages/operator/OperatorJobsPage.jsx';
 import OperatorJobDetailPage from '../pages/operator/OperatorJobDetailPage.jsx';
 import OperatorJobExecutePage from '../pages/operator/OperatorJobExecutePage.jsx';
-import OperatorJobMeasurementsPage from '../pages/operator/OperatorJobMeasurementsPage.jsx';
-import OperatorJobDowntimePage from '../pages/operator/OperatorJobDowntimePage.jsx';
 import OperatorJobVerificationPage from '../pages/operator/OperatorJobVerificationPage.jsx';
-import OperatorJobFuelPage from '../pages/operator/OperatorJobFuelPage.jsx';
-import OperatorJobBreakdownPage from '../pages/operator/OperatorJobBreakdownPage.jsx';
 import OperatorHistoryPage from '../pages/operator/OperatorHistoryPage.jsx';
 import OperatorProfilePage from '../pages/operator/OperatorProfilePage.jsx';
+import OperatorJobInspectionPage from '../pages/operator/OperatorJobInspectionPage.jsx';
+import OperatorJobHistoryPage from '../pages/operator/OperatorJobHistoryPage.jsx';
+import OperatorWorkHoursPage from '../pages/operator/OperatorWorkHoursPage.jsx';
+import OperatorNotificationsPage from '../pages/operator/OperatorNotificationsPage.jsx';
 
 import InventoryDashboardPage from '../pages/inventory/InventoryDashboardPage.jsx';
 import {
@@ -440,6 +440,14 @@ export function AppRoutes() {
         }
       />
       <Route
+        path="/operator/jobs/:id/inspection"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobInspectionPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
         path="/operator/jobs/:id/execute"
         element={
           <ProtectedShell permissions={['operator:jobs:execute']}>
@@ -449,41 +457,33 @@ export function AppRoutes() {
       />
       <Route
         path="/operator/jobs/:id/measurements"
-        element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobMeasurementsPage />
-          </ProtectedShell>
-        }
+        element={<Navigate to="../execute?step=finish" relative="path" replace />}
       />
       <Route
         path="/operator/jobs/:id/downtime"
-        element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobDowntimePage />
-          </ProtectedShell>
-        }
+        element={<Navigate to="../execute?step=pause" relative="path" replace />}
       />
       <Route
         path="/operator/jobs/:id/verification"
         element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
+          <ProtectedShell roles={['OPERATOR', 'FLEET_MANAGER', 'SUPER_ADMIN']}>
             <OperatorJobVerificationPage />
           </ProtectedShell>
         }
       />
       <Route
         path="/operator/jobs/:id/fuel"
-        element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobFuelPage />
-          </ProtectedShell>
-        }
+        element={<Navigate to="../execute?step=pause&reason=FUEL_REFILL" relative="path" replace />}
       />
       <Route
         path="/operator/jobs/:id/breakdown"
+        element={<Navigate to="../execute?step=pause&reason=EQUIPMENT_BREAKDOWN" relative="path" replace />}
+      />
+      <Route
+        path="/operator/jobs/:id/history"
         element={
-          <ProtectedShell permissions={['operator:jobs:execute']}>
-            <OperatorJobBreakdownPage />
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorJobHistoryPage />
           </ProtectedShell>
         }
       />
@@ -492,6 +492,22 @@ export function AppRoutes() {
         element={
           <ProtectedShell permissions={['operator:jobs:read']}>
             <OperatorHistoryPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/work-hours"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorWorkHoursPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/notifications"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorNotificationsPage />
           </ProtectedShell>
         }
       />

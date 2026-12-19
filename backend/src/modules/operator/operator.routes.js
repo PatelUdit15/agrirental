@@ -1,20 +1,23 @@
 import { Router } from 'express';
+import { ROLES } from '../../config/constants.js';
 import { authenticate } from '../../middleware/auth.js';
-import { requirePermissions } from '../../middleware/rbac.js';
+import { requirePermissions, requireRoles } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
-import { uploadSingleDocument } from '../../middleware/upload.js';
+import { uploadSingleMediaMemory } from '../../middleware/upload.js';
 import * as ctrl from './operator.controller.js';
 import * as schema from './operator.validation.js';
 
 const router = Router();
 router.use(authenticate);
 
-// Authenticated file fetch for uploaded job/meter/downtime photos
-router.get('/uploads/:filename', requirePermissions('operator:jobs:read'), ctrl.serveUploadedFile);
+// Media storage status (Cloudinary only)
+router.get('/media/status', requirePermissions('operator:jobs:read'), ctrl.getMediaStatus);
 
-// Dashboard, history & profile
+// Dashboard, history, work-hours, notifications & profile
 router.get('/dashboard', requirePermissions('operator:jobs:read'), ctrl.getDashboard);
 router.get('/history', requirePermissions('operator:jobs:read'), ctrl.getHistory);
+router.get('/work-hours', requirePermissions('operator:jobs:read'), ctrl.getWorkHours);
+router.get('/notifications', requirePermissions('operator:jobs:read'), ctrl.getNotifications);
 router.get('/profile', requirePermissions('operator:jobs:read'), ctrl.getProfile);
 
 // Jobs list & detail
@@ -22,12 +25,32 @@ router.get('/jobs', requirePermissions('operator:jobs:read'), ctrl.listJobs);
 router.get('/jobs/:id', requirePermissions('operator:jobs:read'), ctrl.getJobDetail);
 router.get('/jobs/:id/completion-contract', requirePermissions('operator:jobs:read'), ctrl.getCompletionContract);
 
-// Lifecycle transitions
+// Pre-job safety inspection
+router.post(
+  '/jobs/:id/inspection',
+  requirePermissions('operator:jobs:execute'),
+  validate({ body: schema.inspectionSchema }),
+  ctrl.submitInspection
+);
+
+// Lifecycle transitions + atomic pause/resume
 router.post(
   '/jobs/:id/transition',
   requirePermissions('operator:jobs:execute'),
   validate({ body: schema.transitionJobSchema }),
   ctrl.transitionJob
+);
+router.post(
+  '/jobs/:id/pause',
+  requirePermissions('operator:jobs:execute'),
+  validate({ body: schema.pauseJobSchema }),
+  ctrl.pauseJob
+);
+router.post(
+  '/jobs/:id/resume-pause',
+  requirePermissions('operator:jobs:execute'),
+  validate({ body: schema.resumeFromPauseSchema }),
+  ctrl.resumeFromPause
 );
 
 // Engine-hour meter readings & correction workflow
@@ -57,12 +80,6 @@ router.post(
   validate({ body: schema.areaMeasurementSchema }),
   ctrl.recordAreaMeasurement
 );
-router.post(
-  '/jobs/:id/area/:measurementId/review',
-  requirePermissions('operator:jobs:review'),
-  validate({ body: schema.areaReviewSchema }),
-  ctrl.reviewAreaMeasurement
-);
 
 // Downtime recording & manager approval
 router.post(
@@ -78,12 +95,19 @@ router.post(
   ctrl.approveDowntime
 );
 
-// Photos (authorize job ownership BEFORE writing file to disk)
+// Approved operator payable hours (manager-only!)
+router.post(
+  '/jobs/:id/work-hours/approve',
+  requirePermissions('operator:jobs:review'),
+  validate({ body: schema.workHoursApproveSchema }),
+  ctrl.approveWorkHours
+);
+
+// Photos (multipart upload streamed directly to Cloudinary)
 router.post(
   '/jobs/:id/photos/upload',
   requirePermissions('operator:jobs:execute'),
-  ctrl.authorizeJobAccess,
-  uploadSingleDocument,
+  uploadSingleMediaMemory,
   ctrl.uploadJobPhotoFile
 );
 router.post(
@@ -93,7 +117,13 @@ router.post(
   ctrl.addJobPhotoMetadata
 );
 
-// Farmer verification & manager dispute resolution
+// Farmer verification, company-issued OTP & manager dispute resolution
+router.post(
+  '/jobs/:id/verification/otp/request',
+  requireRoles(ROLES.OPERATOR, ROLES.FLEET_MANAGER, ROLES.SUPER_ADMIN),
+  validate({ body: schema.verificationOtpRequestSchema }),
+  ctrl.requestVerificationOtp
+);
 router.post(
   '/jobs/:id/verification',
   requirePermissions('operator:jobs:execute'),
@@ -107,7 +137,7 @@ router.post(
   ctrl.resolveDispute
 );
 
-// Fuel & breakdown adapters
+// Fuel & breakdown (wired to live Rohit services!)
 router.post(
   '/jobs/:id/fuel',
   requirePermissions('operator:jobs:execute'),
