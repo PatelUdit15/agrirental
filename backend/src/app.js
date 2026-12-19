@@ -1,0 +1,87 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import { env } from './config/env.js';
+import { prisma } from './config/db.js';
+import { sendSuccess } from './shared/apiResponse.js';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { getUpstreamIntegrationStatus } from './modules/integrations/upstreamAdapter.js';
+
+import authRoutes from './modules/auth/auth.routes.js';
+import adminRoutes from './modules/admin/admin.routes.js';
+import notificationsRoutes from './modules/notifications/notifications.routes.js';
+import invoicesRoutes from './modules/finance/invoices/invoices.routes.js';
+import paymentsRoutes from './modules/finance/payments/payments.routes.js';
+import khataRoutes from './modules/finance/khata/khata.routes.js';
+import expensesRoutes from './modules/finance/expenses/expenses.routes.js';
+import payrollRoutes from './modules/finance/payroll/payroll.routes.js';
+import loansRoutes from './modules/finance/loans/loans.routes.js';
+import subsidiesRoutes from './modules/finance/subsidies/subsidies.routes.js';
+import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
+import reportsRoutes from './modules/reports/reports.routes.js';
+
+export function createApp() {
+  const app = express();
+
+  app.set('trust proxy', 1);
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || env.corsOrigins.includes(origin) || !env.isProd) {
+          return callback(null, true);
+        }
+        return callback(new Error('Origin not allowed by CORS'));
+      },
+      credentials: true,
+    })
+  );
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: true }));
+  app.use(cookieParser());
+
+  // Health & integration status
+  app.get('/api/v1/health', async (_req, res) => {
+    let dbOk = false;
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      dbOk = true;
+    } catch {
+      dbOk = false;
+    }
+    const integrations = dbOk ? await getUpstreamIntegrationStatus() : {};
+    return sendSuccess(
+      res,
+      {
+        status: dbOk ? 'ok' : 'degraded',
+        service: 'dharti-erp-admin-finance',
+        database: dbOk ? 'connected' : 'disconnected',
+        timezone: env.TIMEZONE,
+        timestampUtc: new Date().toISOString(),
+        integrations,
+      },
+      'Health check completed',
+      dbOk ? 200 : 503
+    );
+  });
+
+  // Module routes (Daksh scope)
+  app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/admin', adminRoutes);
+  app.use('/api/v1/notifications', notificationsRoutes);
+  app.use('/api/v1/dashboard', dashboardRoutes);
+  app.use('/api/v1/reports', reportsRoutes);
+  app.use('/api/v1/finance/invoices', invoicesRoutes);
+  app.use('/api/v1/finance/payments', paymentsRoutes);
+  app.use('/api/v1/finance', khataRoutes);
+  app.use('/api/v1/finance/expenses', expensesRoutes);
+  app.use('/api/v1/finance/payroll', payrollRoutes);
+  app.use('/api/v1/finance/loans', loansRoutes);
+  app.use('/api/v1/finance/subsidies', subsidiesRoutes);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}

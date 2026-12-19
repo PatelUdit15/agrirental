@@ -1,0 +1,736 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// IDENTITY, RBAC, AUDIT & SYSTEM SETTINGS
+// ============================================================
+
+enum RoleCode {
+  SUPER_ADMIN
+  ACCOUNTANT
+  BOOKING_MANAGER
+  FLEET_MANAGER
+  OPERATOR
+  INVENTORY_MANAGER
+  MECHANIC
+}
+
+model Role {
+  id          String           @id @default(uuid()) @db.Uuid
+  code        RoleCode         @unique
+  name        String
+  description String?
+  isSystem    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  code        String           @unique
+  module      String
+  description String?
+  createdAt   DateTime         @default(now())
+  roles       RolePermission[]
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @db.Uuid
+  permissionId String     @db.Uuid
+  assignedAt   DateTime   @default(now())
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model User {
+  id                 String         @id @default(uuid()) @db.Uuid
+  employeeCode       String         @unique
+  name               String
+  email              String         @unique
+  phone              String?
+  passwordHash       String
+  isActive           Boolean        @default(true)
+  mustChangePassword Boolean        @default(false)
+  lastLoginAt        DateTime?
+  roleId             String         @db.Uuid
+  role               Role           @relation(fields: [roleId], references: [id])
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  refreshTokens      RefreshToken[]
+  auditLogs          AuditLog[]
+
+  @@index([roleId])
+  @@index([isActive])
+  @@map("users")
+}
+
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash    String    @unique
+  familyId     String    @db.Uuid
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String?   @db.Uuid
+  createdByIp  String?
+  userAgent    String?
+  createdAt    DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String?
+  actorRole  String?
+  action     String
+  entityType String
+  entityId   String?
+  beforeData Json?
+  afterData  Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  category    String
+  description String?
+  value       Json
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([category])
+  @@map("system_settings")
+}
+
+// ============================================================
+// SHARED NOTIFICATIONS & TEMPLATES
+// ============================================================
+
+enum NotificationChannel {
+  SMS
+  WHATSAPP
+  EMAIL
+  IN_APP
+}
+
+enum NotificationStatus {
+  QUEUED
+  SIMULATED
+  SENT
+  DELIVERED
+  FAILED
+}
+
+model NotificationTemplate {
+  id            String              @id @default(uuid()) @db.Uuid
+  code          String              @unique
+  eventType     String
+  channel       NotificationChannel
+  language      String              @default("hi")
+  subject       String?
+  bodyTemplate  String
+  isActive      Boolean             @default(true)
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  notifications Notification[]
+
+  @@index([eventType, channel, language])
+  @@map("notification_templates")
+}
+
+model Notification {
+  id                String                @id @default(uuid()) @db.Uuid
+  code              String                @unique
+  templateId        String?               @db.Uuid
+  template          NotificationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  eventType         String
+  channel           NotificationChannel
+  language          String                @default("hi")
+  recipientType     String
+  recipientId       String?
+  recipientName     String?
+  recipientAddress  String?
+  subject           String?
+  message           String
+  status            NotificationStatus    @default(QUEUED)
+  providerName      String                @default("SIMULATED_ADAPTER")
+  providerMessageId String?
+  errorMessage      String?
+  triggerModule     String?
+  sourceEntityType  String?
+  sourceEntityId    String?
+  metadata          Json?
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  createdById       String?               @db.Uuid
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  @@index([status])
+  @@index([eventType])
+  @@index([recipientType, recipientId])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ============================================================
+// BILLING, INVOICES & LINE ITEMS
+// ============================================================
+
+enum InvoiceBillingType {
+  INDIVIDUAL
+  CONSOLIDATED
+  ADJUSTMENT
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+  ADJUSTED
+}
+
+enum InvoiceSourceType {
+  JOB
+  TOOL_RENTAL
+  ADDITIONAL_CHARGE
+  DISCOUNT
+  ADJUSTMENT
+}
+
+enum BillingUnit {
+  HOUR
+  ACRE
+  DAY
+  FIXED
+}
+
+model Invoice {
+  id                     String              @id @default(uuid()) @db.Uuid
+  invoiceNumber          String              @unique
+  farmerId               String
+  farmerNameSnapshot     String
+  villageId              String?
+  villageNameSnapshot    String?
+  bookingId              String?
+  groupBookingId         String?
+  billingType            InvoiceBillingType  @default(INDIVIDUAL)
+  originalInvoiceId      String?             @db.Uuid
+  originalInvoice        Invoice?            @relation("InvoiceAdjustments", fields: [originalInvoiceId], references: [id], onDelete: SetNull)
+  adjustments            Invoice[]           @relation("InvoiceAdjustments")
+  status                 InvoiceStatus       @default(ISSUED)
+  currency               String              @default("INR")
+  subtotal               Decimal             @db.Decimal(14, 2)
+  additionalChargesTotal Decimal             @default(0) @db.Decimal(14, 2)
+  discountAmount         Decimal             @default(0) @db.Decimal(14, 2)
+  taxableAmount          Decimal             @db.Decimal(14, 2)
+  taxRate                Decimal             @default(0) @db.Decimal(7, 4)
+  taxAmount              Decimal             @default(0) @db.Decimal(14, 2)
+  totalAmount            Decimal             @db.Decimal(14, 2)
+  paidAmount             Decimal             @default(0) @db.Decimal(14, 2)
+  outstandingAmount      Decimal             @db.Decimal(14, 2)
+  isTaxExemptApplied     Boolean             @default(false)
+  taxRuleSnapshot        Json?
+  issuedAt               DateTime            @default(now())
+  dueDate                DateTime?
+  expectedMandiDate      DateTime?
+  notes                  String?
+  idempotencyKey         String?             @unique
+  createdById            String?             @db.Uuid
+  approvedById           String?             @db.Uuid
+  cancelledAt            DateTime?
+  cancellationReason     String?
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+  items                  InvoiceItem[]
+  allocations            PaymentAllocation[]
+
+  @@index([farmerId])
+  @@index([villageId])
+  @@index([status])
+  @@index([issuedAt])
+  @@index([dueDate])
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id                      String            @id @default(uuid()) @db.Uuid
+  invoiceId               String            @db.Uuid
+  invoice                 Invoice           @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  sourceType              InvoiceSourceType
+  sourceId                String?
+  isActiveBilling         Boolean           @default(true)
+  bookingId               String?
+  serviceCode             String?
+  serviceName             String
+  billingUnit             BillingUnit
+  quantity                Decimal           @db.Decimal(12, 3)
+  unitRate                Decimal           @db.Decimal(14, 2)
+  groupRateApplied        Boolean           @default(false)
+  discountAmount          Decimal           @default(0) @db.Decimal(14, 2)
+  lineTotal               Decimal           @db.Decimal(14, 2)
+  primaryEquipmentId      String?
+  primaryEquipmentCode    String?
+  primaryEquipmentName    String?
+  attachmentEquipmentId   String?
+  attachmentEquipmentCode String?
+  attachmentEquipmentName String?
+  operatorId              String?
+  operatorNameSnapshot    String?
+  workDate                DateTime?
+  verificationRef         String?
+  isVerifiedWork          Boolean           @default(false)
+  rateSnapshot            Json?
+  metadata                Json?
+  createdAt               DateTime          @default(now())
+
+  @@index([invoiceId])
+  @@index([sourceType, sourceId])
+  @@index([primaryEquipmentId])
+  @@index([attachmentEquipmentId])
+  @@index([workDate])
+  @@map("invoice_items")
+}
+
+// ============================================================
+// PAYMENTS, ALLOCATIONS & LEDGER (DIGITAL KHATA)
+// ============================================================
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CREDIT_HARVEST
+  BANK_TRANSFER
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  REVERSED
+  FAILED
+}
+
+enum AllocationStatus {
+  ACTIVE
+  REVERSED
+}
+
+enum TransactionType {
+  INVOICE_DEBIT
+  INVOICE_ADJUSTMENT_DEBIT
+  INVOICE_ADJUSTMENT_CREDIT
+  PAYMENT_CREDIT
+  PAYMENT_REVERSAL_DEBIT
+  DEPOSIT_LIABILITY
+  DEPOSIT_REFUND
+  DEPOSIT_DAMAGE_DEDUCTION
+  OPERATING_EXPENSE
+  CAPITAL_EXPENSE
+  PAYROLL_EXPENSE
+  LOAN_DISBURSEMENT
+  LOAN_PRINCIPAL_REPAYMENT
+  LOAN_INTEREST_EXPENSE
+  SUBSIDY_RECEIVED
+}
+
+enum TransactionDirection {
+  DEBIT
+  CREDIT
+}
+
+model Payment {
+  id                   String              @id @default(uuid()) @db.Uuid
+  paymentNumber        String              @unique
+  farmerId             String
+  farmerNameSnapshot   String
+  villageId            String?
+  villageNameSnapshot  String?
+  method               PaymentMethod
+  status               PaymentStatus       @default(CONFIRMED)
+  amount               Decimal             @db.Decimal(14, 2)
+  allocatedAmount      Decimal             @default(0) @db.Decimal(14, 2)
+  unallocatedAmount    Decimal             @db.Decimal(14, 2)
+  referenceNumber      String?
+  upiTransactionRef    String?             @unique
+  isManualVerification Boolean             @default(false)
+  verifiedById         String?             @db.Uuid
+  verifiedAt           DateTime?
+  collectedById        String?             @db.Uuid
+  collectedByName      String?
+  collectedAt          DateTime            @default(now())
+  expectedMandiDate    DateTime?
+  notes                String?
+  reversalReason       String?
+  reversedAt           DateTime?
+  reversedById         String?             @db.Uuid
+  idempotencyKey       String?             @unique
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  allocations          PaymentAllocation[]
+
+  @@index([farmerId])
+  @@index([villageId])
+  @@index([method])
+  @@index([status])
+  @@index([collectedAt])
+  @@map("payments")
+}
+
+model PaymentAllocation {
+  id            String           @id @default(uuid()) @db.Uuid
+  paymentId     String           @db.Uuid
+  payment       Payment          @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoiceId     String           @db.Uuid
+  invoice       Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  amount        Decimal          @db.Decimal(14, 2)
+  status        AllocationStatus @default(ACTIVE)
+  allocatedAt   DateTime         @default(now())
+  allocatedById String?          @db.Uuid
+  reversedAt    DateTime?
+  notes         String?
+
+  @@index([paymentId])
+  @@index([invoiceId])
+  @@index([status])
+  @@map("payment_allocations")
+}
+
+model FinancialTransaction {
+  id                  String               @id @default(uuid()) @db.Uuid
+  txnNumber           String               @unique
+  farmerId            String?
+  farmerNameSnapshot  String?
+  villageId           String?
+  villageNameSnapshot String?
+  equipmentId         String?
+  type                TransactionType
+  direction           TransactionDirection
+  affectsRevenue      Boolean              @default(false)
+  affectsCashFlow     Boolean              @default(false)
+  affectsFarmerLedger Boolean              @default(false)
+  amount              Decimal              @db.Decimal(14, 2)
+  occurredAt          DateTime             @default(now())
+  dueDate             DateTime?
+  expectedMandiDate   DateTime?
+  referenceType       String
+  referenceId         String
+  description         String
+  metadata            Json?
+  idempotencyKey      String?              @unique
+  createdById         String?              @db.Uuid
+  createdAt           DateTime             @default(now())
+
+  @@index([farmerId, occurredAt])
+  @@index([villageId])
+  @@index([type])
+  @@index([occurredAt])
+  @@index([referenceType, referenceId])
+  @@map("financial_transactions")
+}
+
+// ============================================================
+// EXPENSES (OPERATING vs CAPITAL)
+// ============================================================
+
+enum ExpenseCategory {
+  DIESEL
+  MAINTENANCE
+  REPAIRS
+  SPARE_PARTS
+  OPERATOR_WAGES
+  TRANSPORTATION
+  LOAN_INTEREST
+  OTHER_OPERATIONAL
+  EQUIPMENT_PURCHASE
+}
+
+enum ExpenseClass {
+  OPERATING
+  CAPITAL
+}
+
+enum ExpenseStatus {
+  RECORDED
+  APPROVED
+  VOIDED
+}
+
+enum ExpenseSourceModule {
+  MANUAL
+  ROHIT_FUEL
+  ROHIT_MAINTENANCE
+  ROHIT_SPARES
+  PAYROLL
+  LOAN_EMI
+}
+
+model Expense {
+  id                    String              @id @default(uuid()) @db.Uuid
+  expenseNumber         String              @unique
+  category              ExpenseCategory
+  expenseClass          ExpenseClass        @default(OPERATING)
+  amount                Decimal             @db.Decimal(14, 2)
+  quantity              Decimal?            @db.Decimal(12, 3)
+  unitLabel             String?
+  unitCost              Decimal?            @db.Decimal(14, 2)
+  equipmentId           String?
+  equipmentCodeSnapshot String?
+  equipmentNameSnapshot String?
+  jobId                 String?
+  vendorName            String?
+  billNumber            String?
+  expenseDate           DateTime
+  status                ExpenseStatus       @default(APPROVED)
+  sourceModule          ExpenseSourceModule @default(MANUAL)
+  sourceRecordId        String?
+  description           String
+  receiptUrl            String?
+  notes                 String?
+  idempotencyKey        String?             @unique
+  createdById           String?             @db.Uuid
+  approvedById          String?             @db.Uuid
+  voidedAt              DateTime?
+  voidReason            String?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@unique([sourceModule, sourceRecordId])
+  @@index([category])
+  @@index([expenseClass])
+  @@index([status])
+  @@index([equipmentId])
+  @@index([expenseDate])
+  @@map("expenses")
+}
+
+// ============================================================
+// OPERATOR PAYROLL
+// ============================================================
+
+enum PayrollStatus {
+  DRAFT
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+enum PayrollItemStatus {
+  PENDING
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+model Payroll {
+  id                 String        @id @default(uuid()) @db.Uuid
+  payrollNumber      String        @unique
+  periodLabel        String
+  periodStart        DateTime
+  periodEnd          DateTime
+  status             PayrollStatus @default(DRAFT)
+  totalPayableHours  Decimal       @default(0) @db.Decimal(12, 3)
+  totalOvertimeHours Decimal       @default(0) @db.Decimal(12, 3)
+  totalGrossAmount   Decimal       @default(0) @db.Decimal(14, 2)
+  totalAdjustments   Decimal       @default(0) @db.Decimal(14, 2)
+  totalNetAmount     Decimal       @default(0) @db.Decimal(14, 2)
+  approvedById       String?       @db.Uuid
+  approvedAt         DateTime?
+  paidAt             DateTime?
+  paymentMethod      String?
+  paymentRef         String?
+  notes              String?
+  createdById        String?       @db.Uuid
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  items              PayrollItem[]
+
+  @@index([periodStart, periodEnd])
+  @@index([status])
+  @@map("payrolls")
+}
+
+model PayrollItem {
+  id                   String            @id @default(uuid()) @db.Uuid
+  payrollId            String            @db.Uuid
+  payroll              Payroll           @relation(fields: [payrollId], references: [id], onDelete: Cascade)
+  operatorId           String
+  operatorCodeSnapshot String?
+  operatorNameSnapshot String
+  periodStart          DateTime
+  periodEnd            DateTime
+  approvedPayableHours Decimal           @db.Decimal(12, 3)
+  reportedEngineHours  Decimal?          @db.Decimal(12, 3)
+  hourlyWage           Decimal           @db.Decimal(14, 2)
+  overtimeHours        Decimal           @default(0) @db.Decimal(12, 3)
+  overtimeRate         Decimal           @default(0) @db.Decimal(14, 2)
+  baseAmount           Decimal           @db.Decimal(14, 2)
+  overtimeAmount       Decimal           @default(0) @db.Decimal(14, 2)
+  adjustmentAmount     Decimal           @default(0) @db.Decimal(14, 2)
+  adjustmentReason     String?
+  netAmount            Decimal           @db.Decimal(14, 2)
+  sourceJobRefs        Json?
+  paymentStatus        PayrollItemStatus @default(PENDING)
+  paidAt               DateTime?
+  paymentRef           String?
+  idempotencyKey       String?           @unique
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  @@unique([payrollId, operatorId])
+  @@unique([operatorId, periodStart, periodEnd])
+  @@index([paymentStatus])
+  @@map("payroll_items")
+}
+
+// ============================================================
+// LOANS & EMI MANAGEMENT
+// ============================================================
+
+enum LoanStatus {
+  ACTIVE
+  CLOSED
+  DEFAULTED
+}
+
+enum EmiStatus {
+  PENDING
+  PARTIAL
+  PAID
+  OVERDUE
+}
+
+model Loan {
+  id                    String           @id @default(uuid()) @db.Uuid
+  loanNumber            String           @unique
+  lenderName            String
+  accountRef            String?
+  equipmentId           String?
+  equipmentCodeSnapshot String?
+  equipmentNameSnapshot String
+  principalAmount       Decimal          @db.Decimal(14, 2)
+  annualInterestRate    Decimal          @db.Decimal(7, 4)
+  tenureMonths          Int
+  emiAmount             Decimal          @db.Decimal(14, 2)
+  startDate             DateTime
+  firstDueDate          DateTime
+  status                LoanStatus       @default(ACTIVE)
+  totalPrincipalPaid    Decimal          @default(0) @db.Decimal(14, 2)
+  totalInterestPaid     Decimal          @default(0) @db.Decimal(14, 2)
+  outstandingPrincipal  Decimal          @db.Decimal(14, 2)
+  notes                 String?
+  createdById           String?          @db.Uuid
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+  installments          EMIInstallment[]
+
+  @@index([status])
+  @@index([equipmentId])
+  @@map("loans")
+}
+
+model EMIInstallment {
+  id                 String    @id @default(uuid()) @db.Uuid
+  loanId             String    @db.Uuid
+  loan               Loan      @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  installmentNumber  Int
+  dueDate            DateTime
+  openingPrincipal   Decimal   @db.Decimal(14, 2)
+  principalComponent Decimal   @db.Decimal(14, 2)
+  interestComponent  Decimal   @db.Decimal(14, 2)
+  totalEmi           Decimal   @db.Decimal(14, 2)
+  paidAmount         Decimal   @default(0) @db.Decimal(14, 2)
+  principalPaid      Decimal   @default(0) @db.Decimal(14, 2)
+  interestPaid       Decimal   @default(0) @db.Decimal(14, 2)
+  status             EmiStatus @default(PENDING)
+  paidAt             DateTime?
+  paymentMethod      String?
+  paymentRef         String?
+  interestExpenseId  String?   @db.Uuid
+  notes              String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@unique([loanId, installmentNumber])
+  @@index([dueDate])
+  @@index([status])
+  @@map("emi_installments")
+}
+
+// ============================================================
+// GOVERNMENT SUBSIDY CLAIMS
+// ============================================================
+
+enum SubsidyStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_VERIFICATION
+  APPROVED
+  RECEIVED
+  REJECTED
+}
+
+model SubsidyClaim {
+  id                     String        @id @default(uuid()) @db.Uuid
+  claimNumber            String        @unique
+  schemeName             String
+  equipmentId            String?
+  equipmentCodeSnapshot  String?
+  equipmentNameSnapshot  String
+  purchaseAmount         Decimal       @db.Decimal(14, 2)
+  eligiblePurchaseAmount Decimal       @db.Decimal(14, 2)
+  subsidyPercentage      Decimal       @db.Decimal(7, 4)
+  expectedSubsidyAmount  Decimal       @db.Decimal(14, 2)
+  approvedAmount         Decimal?      @db.Decimal(14, 2)
+  receivedAmount         Decimal       @default(0) @db.Decimal(14, 2)
+  applicationDate        DateTime
+  approvalDate           DateTime?
+  receivedDate           DateTime?
+  status                 SubsidyStatus @default(DRAFT)
+  governmentRef          String?
+  supportingDocs         Json?
+  remarks                String?
+  receiptTransactionId   String?       @db.Uuid
+  createdById            String?       @db.Uuid
+  updatedById            String?       @db.Uuid
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  @@index([status])
+  @@index([equipmentId])
+  @@map("subsidy_claims")
+}
