@@ -42,6 +42,7 @@ export async function recordAuditLog({
   action,
   entityType,
   entityId = null,
+  reason = null,
   beforeData = null,
   afterData = null,
   tx = null,
@@ -51,6 +52,8 @@ export async function recordAuditLog({
   const ipAddress =
     req?.headers?.['x-forwarded-for']?.toString().split(',')[0].trim() || req?.ip || null;
   const userAgent = req?.headers?.['user-agent']?.toString().slice(0, 500) || null;
+  const derivedReason =
+    reason || (afterData && typeof afterData === 'object' ? afterData.reason : null) || null;
 
   return client.auditLog.create({
     data: {
@@ -60,6 +63,7 @@ export async function recordAuditLog({
       action,
       entityType,
       entityId: entityId ? String(entityId) : null,
+      reason: derivedReason ? String(derivedReason).slice(0, 1000) : null,
       beforeData: sanitizeAuditPayload(beforeData),
       afterData: sanitizeAuditPayload(afterData),
       ipAddress,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { optionalIsoDateString } from '../../../shared/validators.js';
 
 const allocationItemSchema = z.object({
   invoiceId: z.string().uuid('Valid invoice UUID required'),
@@ -15,8 +16,8 @@ export const createPaymentSchema = z.object({
   referenceNumber: z.string().trim().max(120).optional().nullable(),
   upiTransactionRef: z.string().trim().max(120).optional().nullable(),
   isManualVerification: z.boolean().optional().default(true),
-  collectedAt: z.string().optional().nullable(),
-  expectedMandiDate: z.string().optional().nullable(),
+  collectedAt: optionalIsoDateString,
+  expectedMandiDate: optionalIsoDateString,
   notes: z.string().trim().max(1000).optional().nullable(),
   idempotencyKey: z.string().trim().max(120).optional().nullable(),
   sendReceiptNotification: z.boolean().optional().default(false),

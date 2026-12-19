@@ -67,6 +67,17 @@ export default function InvoicesPage() {
       ),
   });
 
+  const taxSettingsQuery = useQuery({
+    queryKey: ['tax-config-preview'],
+    queryFn: async () => {
+      const data = await unwrap(api.get('/admin/settings'));
+      return (data?.items || []).find((s) => s.key === 'tax_config')?.value || null;
+    },
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+  const configuredGstRate = Number(taxSettingsQuery.data?.agriculturalHireGstRate ?? 0);
+
   const createMut = useMutation({
     mutationFn: (payload) => unwrap(api.post('/finance/invoices', payload)),
     onSuccess: (inv) => {
@@ -114,6 +125,9 @@ export default function InvoicesPage() {
     const disc = Number(it.discountAmount || 0);
     return acc + (it.sourceType === 'DISCOUNT' ? -gross : Math.max(0, gross - disc));
   }, 0);
+  const previewTaxable = Math.max(0, previewSubtotal - Number(form.invoiceDiscountAmount || 0));
+  const previewTax = form.applyTax ? (previewTaxable * configuredGstRate) / 100 : 0;
+  const previewTotal = previewTaxable + previewTax;
 
   return (
     <div>
@@ -192,8 +206,8 @@ export default function InvoicesPage() {
         footer={
           <>
             <div className="mr-auto text-[13px] text-muted">
-              Estimated subtotal (server computes final):{' '}
-              <span className="font-semibold text-ink">{formatINR(previewSubtotal - Number(form.invoiceDiscountAmount || 0))}</span>
+              Estimated total (GST {form.applyTax ? configuredGstRate : 0}%, server computes final):{' '}
+              <span className="font-semibold text-ink">{formatINR(previewTotal)}</span>
             </div>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel

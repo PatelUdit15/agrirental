@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../../middleware/auth.js';
 import { requirePermissions } from '../../../middleware/rbac.js';
 import { validate } from '../../../middleware/validate.js';
+import { uuidParamSchema } from '../../../shared/validators.js';
 import { sendSuccess } from '../../../shared/apiResponse.js';
 import { asyncHandler } from '../../../shared/codeGen.js';
 import * as svc from './payroll.service.js';
@@ -31,6 +32,7 @@ router.post(
 router.post(
   '/:id/approve',
   requirePermissions('finance:payroll:write'),
+  validate({ params: uuidParamSchema }),
   asyncHandler(async (req, res) => {
     const payroll = await svc.approvePayroll({ id: req.params.id, req });
     return sendSuccess(res, payroll, 'Payroll approved');
@@ -40,7 +42,7 @@ router.post(
 router.post(
   '/:id/pay',
   requirePermissions('finance:payroll:write'),
-  validate({ body: svc.markPayrollPaidSchema }),
+  validate({ params: uuidParamSchema, body: svc.markPayrollPaidSchema }),
   asyncHandler(async (req, res) => {
     const payroll = await svc.markPayrollPaid({ id: req.params.id, data: req.body, req });
     return sendSuccess(res, payroll, 'Payroll marked as paid and recorded in operating expenses');

@@ -2,8 +2,12 @@ import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bell, LogOut, Menu, X, Tractor, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useToast } from '../../context/ToastContext.jsx';
+import { api } from '../../services/api.js';
 import { NAV_GROUPS, hasPermission } from '../../config/navigation.js';
-import { humanizeEnum } from '../../utils/format.js';
+import { extractErrorMessage, humanizeEnum } from '../../utils/format.js';
+import { Modal } from './overlays.jsx';
+import { Button, Input } from './primitives.jsx';
 
 // 11. Sidebar (256px desktop, #173F35)
 export function Sidebar({ mobileOpen, onClose }) {
@@ -171,15 +175,102 @@ export function PageHeader({ title, subtitle, actions, badge }) {
 
 // 14. AppLayout
 export function AppLayout({ children }) {
+  const { user, logout } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwdSaving, setPwdSaving] = useState(false);
+
+  const handlePasswordChange = async (e) => {
+    e.preventDefault();
+    if (pwdForm.newPassword !== pwdForm.confirmPassword) {
+      toast.error('New password and confirmation do not match');
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      await api.post('/auth/change-password', {
+        currentPassword: pwdForm.currentPassword,
+        newPassword: pwdForm.newPassword,
+      });
+      toast.success('Password updated. Please sign in again with your new password.');
+      setPwdOpen(false);
+      setPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      await logout();
+      navigate('/login');
+    } catch (err) {
+      toast.error(extractErrorMessage(err));
+    } finally {
+      setPwdSaving(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-app-bg">
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
       <div className="lg:pl-sidebar">
-        <Header onOpenMobileMenu={() => setMobileOpen(true)} />
+        <Header
+          onOpenMobileMenu={() => setMobileOpen(true)}
+          onOpenChangePassword={() => {
+            setPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+            setPwdOpen(true);
+          }}
+        />
+        {user?.mustChangePassword && (
+          <div className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-btn border border-warning/40 bg-[#fef3c7] px-4 py-2.5 text-[13px] text-[#92400e] lg:mx-6 no-print">
+            <span>You are using an initial or reset password. Please change it for account security.</span>
+            <Button size="sm" variant="outline" onClick={() => setPwdOpen(true)}>
+              Change Password
+            </Button>
+          </div>
+        )}
         <main className="p-4 lg:p-6 print-area">{children}</main>
       </div>
+
+      <Modal
+        open={pwdOpen}
+        onClose={() => setPwdOpen(false)}
+        title="Change Password"
+        description="All active sessions will be signed out after updating your password."
+        size="sm"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setPwdOpen(false)} disabled={pwdSaving}>
+              Cancel
+            </Button>
+            <Button loading={pwdSaving} onClick={handlePasswordChange}>
+              Update Password
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handlePasswordChange} className="space-y-4">
+          <Input
+            label="Current Password"
+            type="password"
+            required
+            value={pwdForm.currentPassword}
+            onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })}
+          />
+          <Input
+            label="New Password"
+            type="password"
+            required
+            helperText="Min 8 chars, include uppercase, lowercase, and a digit."
+            value={pwdForm.newPassword}
+            onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
+          />
+          <Input
+            label="Confirm New Password"
+            type="password"
+            required
+            value={pwdForm.confirmPassword}
+            onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
+          />
+        </form>
+      </Modal>
     </div>
   );
 }

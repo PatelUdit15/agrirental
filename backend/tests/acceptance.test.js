@@ -663,4 +663,145 @@ describe('Dharti ERP — Daksh Admin & Finance Acceptance Suite', () => {
     const csvBody = await csvRes.text();
     assert.ok(csvBody.includes('Invoice #'));
   });
+
+  it('13. Regression: DISCOUNT lines reduce total, invalid dates/UUIDs return 400, loan/subsidy/tax-override guards hold', async () => {
+    // 1. Standalone DISCOUNT line item actually reduces subtotal/totalAmount
+    const discRes = await api('/finance/invoices', {
+      method: 'POST',
+      token: accountantToken,
+      body: {
+        farmerId: `${cleanup.farmerPrefix}-DISC`,
+        farmerNameSnapshot: `Discount Test ${RUN_TAG}`,
+        items: [
+          {
+            sourceType: 'JOB',
+            sourceId: `${RUN_TAG}-JOB-DISC`,
+            serviceName: 'Tractor + Rotavator',
+            billingUnit: 'HOUR',
+            quantity: 4,
+            unitRate: 1000,
+            isVerifiedWork: true,
+          },
+          {
+            sourceType: 'DISCOUNT',
+            serviceName: 'Loyalty Discount',
+            billingUnit: 'FIXED',
+            quantity: 1,
+            unitRate: 500,
+          },
+        ],
+      },
+    });
+    assert.equal(discRes.status, 201);
+    cleanup.invoiceIds.push(discRes.body.data.id);
+    assert.equal(Number(discRes.body.data.subtotal), 4000);
+    assert.equal(Number(discRes.body.data.taxableAmount), 3500);
+    assert.equal(Number(discRes.body.data.totalAmount), 3500);
+
+    // 2. Accountant cannot override tax rate (403)
+    const taxBlock = await api('/finance/invoices', {
+      method: 'POST',
+      token: accountantToken,
+      body: {
+        farmerId: `${cleanup.farmerPrefix}-TAX`,
+        farmerNameSnapshot: 'Tax Override Test',
+        overrideTaxRate: 12,
+        items: [
+          {
+            sourceType: 'ADDITIONAL_CHARGE',
+            serviceName: 'Transport',
+            billingUnit: 'FIXED',
+            quantity: 1,
+            unitRate: 1000,
+          },
+        ],
+      },
+    });
+    assert.equal(taxBlock.status, 403);
+    assert.equal(taxBlock.body.code, 'TAX_OVERRIDE_FORBIDDEN');
+
+    // 3. Invalid & impossible calendar dates return 400 (never 500)
+    const badDate = await api('/finance/invoices', {
+      method: 'POST',
+      token: accountantToken,
+      body: {
+        farmerId: `${cleanup.farmerPrefix}-DT`,
+        farmerNameSnapshot: 'Bad Date Test',
+        dueDate: '2026-02-31',
+        items: [{ sourceType: 'ADDITIONAL_CHARGE', serviceName: 'Fee', billingUnit: 'FIXED', quantity: 1, unitRate: 100 }],
+      },
+    });
+    assert.equal(badDate.status, 400);
+
+    const badDashDate = await api('/dashboard/owner?period=custom&startDate=not-a-date&endDate=2026-12-19', {
+      token: adminToken,
+    });
+    assert.equal(badDashDate.status, 400);
+
+    // 4. Malformed UUID route param returns 400 VALIDATION_ERROR
+    const badUuid = await api('/finance/invoices/not-a-uuid', { token: accountantToken });
+    assert.equal(badUuid.status, 400);
+    assert.equal(badUuid.body.code, 'VALIDATION_ERROR');
+
+    // 5. Loan firstDueDate < startDate rejected (422)
+    const badLoan = await api('/finance/loans', {
+      method: 'POST',
+      token: accountantToken,
+      body: {
+        lenderName: 'Test Bank',
+        equipmentNameSnapshot: 'Tractor',
+        principalAmount: 100000,
+        annualInterestRate: 10,
+        tenureMonths: 6,
+        startDate: '2026-12-19',
+        firstDueDate: '2026-11-01',
+      },
+    });
+    assert.equal(badLoan.status, 422);
+    assert.equal(badLoan.body.code, 'INVALID_LOAN_DATES');
+
+    // 6. Concurrent partial payments cannot over-allocate an invoice
+    const concInvRes = await api('/finance/invoices', {
+      method: 'POST',
+      token: accountantToken,
+      body: {
+        farmerId: `${cleanup.farmerPrefix}-CONC`,
+        farmerNameSnapshot: `Concurrent Test ${RUN_TAG}`,
+        items: [{ sourceType: 'ADDITIONAL_CHARGE', serviceName: 'Charge', billingUnit: 'FIXED', quantity: 1, unitRate: 1000 }],
+      },
+    });
+    assert.equal(concInvRes.status, 201);
+    const concInvId = concInvRes.body.data.id;
+    cleanup.invoiceIds.push(concInvId);
+
+    const [pA, pB] = await Promise.all([
+      api('/finance/payments', {
+        method: 'POST',
+        token: accountantToken,
+        body: {
+          farmerId: `${cleanup.farmerPrefix}-CONC`,
+          farmerNameSnapshot: `Concurrent Test ${RUN_TAG}`,
+          method: 'CASH',
+          amount: 800,
+          allocations: [{ invoiceId: concInvId, amount: 800 }],
+        },
+      }),
+      api('/finance/payments', {
+        method: 'POST',
+        token: accountantToken,
+        body: {
+          farmerId: `${cleanup.farmerPrefix}-CONC`,
+          farmerNameSnapshot: `Concurrent Test ${RUN_TAG}`,
+          method: 'CASH',
+          amount: 800,
+          allocations: [{ invoiceId: concInvId, amount: 800 }],
+        },
+      }),
+    ]);
+    for (const r of [pA, pB]) {
+      if (r.status === 201) cleanup.paymentIds.push(r.body.data.id);
+    }
+    const statuses = [pA.status, pB.status].sort();
+    assert.deepEqual(statuses, [201, 422]);
+  });
 });

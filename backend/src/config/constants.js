@@ -162,4 +162,24 @@ export const SYSTEM_SETTING_DEFAULTS = [
       defaultLanguage: 'hi',
     },
   },
+  {
+    key: 'spare_parts_accounting_policy',
+    category: 'FINANCE',
+    description: 'Explicit accounting policy preventing double-counting of spare parts purchases and repair consumption.',
+    value: {
+      recognitionMethod: 'EXPENSE_ON_CONSUMPTION',
+      inventoryPurchaseTreatment: 'ASSET_INVENTORY',
+      note: 'Purchase orders increase spare parts inventory asset; operating expense (SPARE_PARTS) is recognized once when parts are issued/consumed on maintenance or repair jobs. Do not ingest both PO purchase and consumption as operating expenses.',
+    },
+  },
+  {
+    key: 'utilization_policy',
+    category: 'REPORTING',
+    description: 'Policy governing scheduled available hours for machine utilization calculations.',
+    value: {
+      standardDailyAvailableHours: 8,
+      excludeMaintenanceHours: true,
+      note: 'Utilization (%) = Utilized Hours / (Active Days × Standard Daily Available Hours − Maintenance Downtime Hours). Always labeled clearly in reports.',
+    },
+  },
 ];

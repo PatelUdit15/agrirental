@@ -22,6 +22,7 @@ import ExpensesPage from '../pages/finance/ExpensesPage.jsx';
 import PayrollPage from '../pages/finance/PayrollPage.jsx';
 import LoansPage from '../pages/finance/LoansPage.jsx';
 import SubsidiesPage from '../pages/finance/SubsidiesPage.jsx';
+import DepositsPage from '../pages/finance/DepositsPage.jsx';
 
 import ReportsPage from '../pages/reports/ReportsPage.jsx';
 import NotificationsPage from '../pages/notifications/NotificationsPage.jsx';
@@ -189,6 +190,14 @@ export function AppRoutes() {
         element={
           <ProtectedShell permissions={['finance:subsidies:read']}>
             <SubsidiesPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/finance/deposits"
+        element={
+          <ProtectedShell permissions={['finance:deposits:read']}>
+            <DepositsPage />
           </ProtectedShell>
         }
       />

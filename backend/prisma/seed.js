@@ -64,6 +64,69 @@ const DEFAULT_TEMPLATES = [
       'नमस्ते {{farmerName}} जी,\nहमें आपका ₹{{amount}} का भुगतान ({{method}}) रसीद संख्या {{paymentNumber}} द्वारा प्राप्त हुआ। शेष बकाया: ₹{{outstandingAmount}}।\nधन्यवाद, धरती एग्री रेंटल्स।',
   },
   {
+    code: 'BOOKING_CANCELLED_HI',
+    eventType: 'BOOKING_CANCELLED',
+    channel: 'WHATSAPP',
+    language: 'hi',
+    subject: 'बुकिंग रद्द सूचना',
+    bodyTemplate:
+      'नमस्ते {{farmerName}} जी,\nआपकी बुकिंग {{bookingRef}} रद्द कर दी गई है। कारण: {{reason}}। नई बुकिंग के लिए हमसे संपर्क करें। - धरती एग्री रेंटल्स।',
+  },
+  {
+    code: 'OPERATOR_ASSIGNED_HI',
+    eventType: 'OPERATOR_ASSIGNED',
+    channel: 'IN_APP',
+    language: 'hi',
+    subject: 'नया कार्य आवंटन',
+    bodyTemplate:
+      'ऑपरेटर {{operatorName}}, आपको जॉब {{jobNumber}} ({{serviceName}}, गांव: {{villageName}}) आवंटित किया गया है। समय: {{date}}।',
+  },
+  {
+    code: 'OVERDUE_TOOL_ALERT_HI',
+    eventType: 'OVERDUE_TOOL_ALERT',
+    channel: 'WHATSAPP',
+    language: 'hi',
+    subject: 'उपकरण विलंब सूचना',
+    bodyTemplate:
+      'नमस्ते {{farmerName}} जी,\nआपका किराए पर लिया उपकरण {{toolName}} ({{toolRef}}) {{lateDays}} दिन से लंबित है। कृपया शीघ्र जमा करें। - धरती एग्री रेंटल्स।',
+  },
+  {
+    code: 'MAINTENANCE_REMINDER_EN',
+    eventType: 'MAINTENANCE_REMINDER',
+    channel: 'IN_APP',
+    language: 'en',
+    subject: 'Preventive Maintenance Due',
+    bodyTemplate:
+      'Equipment {{equipmentCode}} ({{equipmentName}}) requires scheduled maintenance at {{engineHours}} engine hours.',
+  },
+  {
+    code: 'MECHANIC_ASSIGNED_EN',
+    eventType: 'MECHANIC_ASSIGNED',
+    channel: 'IN_APP',
+    language: 'en',
+    subject: 'Repair Task Assigned',
+    bodyTemplate:
+      'Mechanic {{mechanicName}}, repair task for {{equipmentCode}} ({{reason}}) has been assigned to you.',
+  },
+  {
+    code: 'SPARE_LOW_STOCK_EN',
+    eventType: 'SPARE_LOW_STOCK_ALERT',
+    channel: 'IN_APP',
+    language: 'en',
+    subject: 'Spare Parts Low Stock Alert',
+    bodyTemplate:
+      'Spare part {{partName}} ({{partCode}}) is low on stock: {{currentStock}} left (minimum: {{minStock}}).',
+  },
+  {
+    code: 'SUBSIDY_STATUS_UPDATE_EN',
+    eventType: 'SUBSIDY_STATUS_UPDATE',
+    channel: 'IN_APP',
+    language: 'en',
+    subject: 'Subsidy Claim Status Updated',
+    bodyTemplate:
+      'Subsidy claim {{claimNumber}} ({{equipmentName}}) status changed to {{status}}. Expected: INR {{expectedAmount}}, Received: INR {{receivedAmount}}.',
+  },
+  {
     code: 'EMI_DUE_ALERT_EN',
     eventType: 'EMI_DUE_ALERT',
     channel: 'IN_APP',

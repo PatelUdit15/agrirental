@@ -22,6 +22,8 @@ const EMPTY_OP = {
   reportedEngineHours: '',
   hourlyWage: '',
   overtimeHours: '0',
+  allowancesAmount: '0',
+  deductionsAmount: '0',
   adjustmentAmount: '0',
   adjustmentReason: '',
 };
@@ -160,6 +162,8 @@ export default function PayrollPage() {
                     reportedEngineHours: it.reportedEngineHours ? Number(it.reportedEngineHours) : null,
                     hourlyWage: it.hourlyWage ? Number(it.hourlyWage) : undefined,
                     overtimeHours: Number(it.overtimeHours || 0),
+                    allowancesAmount: Number(it.allowancesAmount || 0),
+                    deductionsAmount: Number(it.deductionsAmount || 0),
                     adjustmentAmount: Number(it.adjustmentAmount || 0),
                     adjustmentReason: it.adjustmentReason || null,
                     hoursSourceType: 'APPROVED_PAYABLE',
@@ -187,23 +191,29 @@ export default function PayrollPage() {
               </Button>
             </div>
             {form.items.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-1 gap-3 rounded-btn border border-border bg-card p-3 sm:grid-cols-6">
-                <Input label="Operator ID" placeholder="OP-001" value={it.operatorId} onChange={(e) => updateItem(idx, 'operatorId', e.target.value)} />
-                <Input label="Name" placeholder="Operator Name" value={it.operatorNameSnapshot} onChange={(e) => updateItem(idx, 'operatorNameSnapshot', e.target.value)} />
-                <Input label="Payable Hrs*" type="number" step="0.5" value={it.approvedPayableHours} onChange={(e) => updateItem(idx, 'approvedPayableHours', e.target.value)} />
-                <Input label="Hourly Wage (₹)*" type="number" step="1" value={it.hourlyWage} onChange={(e) => updateItem(idx, 'hourlyWage', e.target.value)} />
-                <Input label="Overtime Hrs" type="number" step="0.5" value={it.overtimeHours} onChange={(e) => updateItem(idx, 'overtimeHours', e.target.value)} />
-                <div className="flex items-end gap-2">
-                  <Input label="Adj (+/- ₹)" type="number" value={it.adjustmentAmount} onChange={(e) => updateItem(idx, 'adjustmentAmount', e.target.value)} />
-                  {form.items.length > 1 && (
-                    <button
-                      type="button"
-                      className="mb-2 rounded p-2 text-danger hover:bg-[#fef2f2]"
-                      onClick={() => setForm((p) => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
+              <div key={idx} className="space-y-2 rounded-btn border border-border bg-card p-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <Input label="Operator ID" placeholder="OP-001" value={it.operatorId} onChange={(e) => updateItem(idx, 'operatorId', e.target.value)} />
+                  <Input label="Name" placeholder="Operator Name" value={it.operatorNameSnapshot} onChange={(e) => updateItem(idx, 'operatorNameSnapshot', e.target.value)} />
+                  <Input label="Payable Hrs*" type="number" step="0.5" value={it.approvedPayableHours} onChange={(e) => updateItem(idx, 'approvedPayableHours', e.target.value)} />
+                  <Input label="Hourly Wage (₹)*" type="number" step="1" value={it.hourlyWage} onChange={(e) => updateItem(idx, 'hourlyWage', e.target.value)} />
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <Input label="Overtime Hrs" type="number" step="0.5" value={it.overtimeHours} onChange={(e) => updateItem(idx, 'overtimeHours', e.target.value)} />
+                  <Input label="Allowances (₹)" type="number" value={it.allowancesAmount} onChange={(e) => updateItem(idx, 'allowancesAmount', e.target.value)} />
+                  <Input label="Deductions (₹)" type="number" value={it.deductionsAmount} onChange={(e) => updateItem(idx, 'deductionsAmount', e.target.value)} />
+                  <div className="flex items-end gap-2">
+                    <Input label="Adj (+/- ₹)" type="number" value={it.adjustmentAmount} onChange={(e) => updateItem(idx, 'adjustmentAmount', e.target.value)} />
+                    {form.items.length > 1 && (
+                      <button
+                        type="button"
+                        className="mb-2 rounded p-2 text-danger hover:bg-[#fef2f2]"
+                        onClick={() => setForm((p) => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}

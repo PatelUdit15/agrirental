@@ -55,7 +55,21 @@ export function todayIstIso() {
 }
 
 export function extractErrorMessage(err, fallback = 'Something went wrong. Please try again.') {
-  return err?.response?.data?.message || err?.message || fallback;
+  const data = err?.response?.data;
+  const fieldErrors = data?.details?.fieldErrors;
+  if (fieldErrors && typeof fieldErrors === 'object') {
+    const messages = Object.entries(fieldErrors)
+      .flatMap(([field, errs]) => (Array.isArray(errs) ? errs.map((m) => `${field}: ${m}`) : []))
+      .filter(Boolean);
+    if (messages.length > 0) {
+      return messages.join(' · ');
+    }
+  }
+  const formErrors = data?.details?.formErrors;
+  if (Array.isArray(formErrors) && formErrors.length > 0) {
+    return formErrors.join(' · ');
+  }
+  return data?.message || err?.message || fallback;
 }
 
 export function humanizeEnum(str) {

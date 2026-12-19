@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../../middleware/auth.js';
 import { requirePermissions } from '../../../middleware/rbac.js';
 import { validate } from '../../../middleware/validate.js';
+import { uuidParamSchema } from '../../../shared/validators.js';
 import { uploadSingleDocument } from '../../../middleware/upload.js';
 import { sendSuccess } from '../../../shared/apiResponse.js';
 import { Errors } from '../../../shared/AppError.js';
@@ -33,7 +34,7 @@ router.post(
 router.patch(
   '/:id/status',
   requirePermissions('finance:subsidies:write'),
-  validate({ body: svc.updateSubsidyStatusSchema }),
+  validate({ params: uuidParamSchema, body: svc.updateSubsidyStatusSchema }),
   asyncHandler(async (req, res) => {
     const claim = await svc.updateSubsidyStatus({ id: req.params.id, data: req.body, req });
     return sendSuccess(res, claim, 'Subsidy claim status updated');
@@ -43,6 +44,7 @@ router.patch(
 router.post(
   '/:id/documents',
   requirePermissions('finance:subsidies:write'),
+  validate({ params: uuidParamSchema }),
   (req, res, next) =>
     uploadSingleDocument(req, res, (err) => (err ? next(err) : next())),
   asyncHandler(async (req, res) => {

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../../middleware/auth.js';
 import { requirePermissions } from '../../../middleware/rbac.js';
 import { validate } from '../../../middleware/validate.js';
+import { loanInstallmentParamsSchema } from '../../../shared/validators.js';
 import { sendSuccess } from '../../../shared/apiResponse.js';
 import { asyncHandler } from '../../../shared/codeGen.js';
 import * as svc from './loans.service.js';
@@ -31,7 +32,7 @@ router.post(
 router.post(
   '/:loanId/installments/:installmentId/pay',
   requirePermissions('finance:loans:write'),
-  validate({ body: svc.payEmiSchema }),
+  validate({ params: loanInstallmentParamsSchema, body: svc.payEmiSchema }),
   asyncHandler(async (req, res) => {
     const result = await svc.payEmiInstallment({
       loanId: req.params.loanId,

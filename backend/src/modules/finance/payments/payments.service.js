@@ -6,6 +6,7 @@ import { parsePagination, buildPaginationMeta } from '../../../shared/apiRespons
 import { recordAuditLog } from '../../../middleware/audit.js';
 import { computeInvoiceStatus } from '../invoices/invoices.service.js';
 import { sendNotification } from '../../notifications/notifications.service.js';
+import { isValidDateString } from '../../../shared/validators.js';
 
 export async function recordPayment({ data, req }) {
   if (data.idempotencyKey) {
@@ -61,7 +62,11 @@ export async function recordPayment({ data, req }) {
   const result = await prisma.$transaction(async (tx) => {
     const invoiceMap = new Map();
     if (allocations.length > 0) {
-      const ids = [...new Set(allocations.map((a) => a.invoiceId))];
+      const ids = [...new Set(allocations.map((a) => a.invoiceId))].sort();
+      // Lock target invoice rows in deterministic UUID order to prevent concurrent over-allocation & deadlocks
+      for (const invId of ids) {
+        await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invId}::uuid FOR UPDATE`;
+      }
       const invoices = await tx.invoice.findMany({ where: { id: { in: ids } } });
       if (invoices.length !== ids.length) {
         throw Errors.notFound('One or more target invoices were not found');
@@ -243,21 +248,28 @@ export async function recordPayment({ data, req }) {
 }
 
 export async function allocateExistingPayment({ id, allocations, req }) {
-  const payment = await prisma.payment.findUnique({ where: { id } });
-  if (!payment) throw Errors.notFound('Payment not found');
-  if (payment.status !== 'CONFIRMED') {
-    throw Errors.unprocessable('Only CONFIRMED payments can be allocated to invoices', 'PAYMENT_NOT_CONFIRMED');
-  }
-
   const totalToAllocate = sumDecimals(allocations.map((a) => roundMoney(a.amount)));
-  if (totalToAllocate.gt(roundMoney(payment.unallocatedAmount))) {
-    throw Errors.unprocessable(
-      `Requested allocation (${totalToAllocate.toFixed(2)}) exceeds unallocated balance (${payment.unallocatedAmount.toFixed(2)})`,
-      'ALLOCATION_EXCEEDS_UNALLOCATED'
-    );
-  }
 
   return prisma.$transaction(async (tx) => {
+    // Lock payment row and target invoices in deterministic order
+    await tx.$queryRaw`SELECT id FROM "payments" WHERE id = ${id}::uuid FOR UPDATE`;
+    const payment = await tx.payment.findUnique({ where: { id } });
+    if (!payment) throw Errors.notFound('Payment not found');
+    if (payment.status !== 'CONFIRMED') {
+      throw Errors.unprocessable('Only CONFIRMED payments can be allocated to invoices', 'PAYMENT_NOT_CONFIRMED');
+    }
+    if (totalToAllocate.gt(roundMoney(payment.unallocatedAmount))) {
+      throw Errors.unprocessable(
+        `Requested allocation (${totalToAllocate.toFixed(2)}) exceeds unallocated balance (${payment.unallocatedAmount.toFixed(2)})`,
+        'ALLOCATION_EXCEEDS_UNALLOCATED'
+      );
+    }
+
+    const lockedInvIds = [...new Set(allocations.map((a) => a.invoiceId))].sort();
+    for (const invId of lockedInvIds) {
+      await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invId}::uuid FOR UPDATE`;
+    }
+
     for (const a of allocations) {
       const allocAmt = roundMoney(a.amount);
       const inv = await tx.invoice.findUnique({ where: { id: a.invoiceId } });
@@ -319,16 +331,23 @@ export async function allocateExistingPayment({ id, allocations, req }) {
 }
 
 export async function reversePayment({ id, reason, req }) {
-  const payment = await prisma.payment.findUnique({
-    where: { id },
-    include: { allocations: { where: { status: 'ACTIVE' } } },
-  });
-  if (!payment) throw Errors.notFound('Payment not found');
-  if (payment.status === 'REVERSED') {
-    throw Errors.conflict('Payment is already reversed', 'ALREADY_REVERSED');
-  }
-
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "payments" WHERE id = ${id}::uuid FOR UPDATE`;
+    const payment = await tx.payment.findUnique({
+      where: { id },
+      include: { allocations: { where: { status: 'ACTIVE' } } },
+    });
+    if (!payment) throw Errors.notFound('Payment not found');
+    if (payment.status === 'REVERSED') {
+      throw Errors.conflict('Payment is already reversed', 'ALREADY_REVERSED');
+    }
+
+    // Lock affected invoices in deterministic order
+    const invIds = [...new Set(payment.allocations.map((a) => a.invoiceId))].sort();
+    for (const invId of invIds) {
+      await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invId}::uuid FOR UPDATE`;
+    }
+
     for (const alloc of payment.allocations) {
       await tx.paymentAllocation.update({
         where: { id: alloc.id },
@@ -423,8 +442,14 @@ export async function listPayments(query) {
   }
   if (query.startDate || query.endDate) {
     where.collectedAt = {};
-    if (query.startDate) where.collectedAt.gte = new Date(query.startDate);
-    if (query.endDate) where.collectedAt.lte = new Date(query.endDate);
+    if (query.startDate) {
+      if (!isValidDateString(query.startDate)) throw Errors.badRequest('Invalid startDate filter', 'INVALID_DATE_FILTER');
+      where.collectedAt.gte = new Date(query.startDate);
+    }
+    if (query.endDate) {
+      if (!isValidDateString(query.endDate)) throw Errors.badRequest('Invalid endDate filter', 'INVALID_DATE_FILTER');
+      where.collectedAt.lte = new Date(query.endDate);
+    }
   }
 
   const [items, total] = await Promise.all([

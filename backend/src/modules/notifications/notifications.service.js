@@ -17,11 +17,23 @@ export function renderTemplate(template, variables = {}) {
  * so external channels record status = SIMULATED (never falsely SENT/DELIVERED).
  */
 async function dispatchViaAdapter(channel, payload) {
+  if (payload?.simulateFailure) {
+    return {
+      status: 'FAILED',
+      providerName: `SIMULATED_${channel}_ADAPTER`,
+      providerMessageId: null,
+      errorMessage: 'Simulated carrier delivery failure (adapter test)',
+      sentAt: null,
+      deliveredAt: null,
+    };
+  }
+
   if (channel === 'IN_APP') {
     return {
       status: 'DELIVERED',
       providerName: 'INTERNAL_IN_APP',
       providerMessageId: `INAPP-${Date.now()}`,
+      errorMessage: null,
       sentAt: new Date(),
       deliveredAt: new Date(),
     };
@@ -32,6 +44,7 @@ async function dispatchViaAdapter(channel, payload) {
     status: 'SIMULATED',
     providerName: `SIMULATED_${channel}_ADAPTER`,
     providerMessageId: `SIM-${channel}-${Date.now()}`,
+    errorMessage: null,
     sentAt: new Date(),
     deliveredAt: null,
   };
@@ -85,6 +98,19 @@ export async function upsertTemplate({ data, req }) {
 
 export async function sendNotification({ data, req, tx = null }) {
   const client = tx || prisma;
+
+  // Duplicate notification prevention
+  if (data.dedupeKey) {
+    const existingDup = await client.notification.findUnique({ where: { dedupeKey: data.dedupeKey } });
+    if (existingDup) {
+      throw Errors.conflict(
+        `Duplicate notification prevented (${existingDup.code}).`,
+        'DUPLICATE_NOTIFICATION',
+        { existingNotificationId: existingDup.id, code: existingDup.code }
+      );
+    }
+  }
+
   let template = null;
 
   if (data.templateCode) {
@@ -115,6 +141,7 @@ export async function sendNotification({ data, req, tx = null }) {
     recipientAddress: data.recipientAddress,
     subject,
     message,
+    simulateFailure: Boolean(data.simulateFailure),
   });
 
   const notification = await client.notification.create({
@@ -133,6 +160,9 @@ export async function sendNotification({ data, req, tx = null }) {
       status: adapterResult.status,
       providerName: adapterResult.providerName,
       providerMessageId: adapterResult.providerMessageId,
+      errorMessage: adapterResult.errorMessage || null,
+      lastError: adapterResult.errorMessage || null,
+      dedupeKey: data.dedupeKey || null,
       triggerModule: data.triggerModule || 'MANUAL',
       sourceEntityType: data.sourceEntityType || null,
       sourceEntityId: data.sourceEntityId || null,
@@ -147,6 +177,54 @@ export async function sendNotification({ data, req, tx = null }) {
   });
 
   return notification;
+}
+
+export async function markNotificationRead(id) {
+  const existing = await prisma.notification.findUnique({ where: { id } });
+  if (!existing) throw Errors.notFound('Notification not found');
+  return prisma.notification.update({
+    where: { id },
+    data: { isRead: true, readAt: existing.readAt || new Date() },
+  });
+}
+
+export async function markAllNotificationsRead() {
+  const res = await prisma.notification.updateMany({
+    where: { isRead: false },
+    data: { isRead: true, readAt: new Date() },
+  });
+  return { updatedCount: res.count };
+}
+
+export async function retryNotification(id) {
+  const existing = await prisma.notification.findUnique({ where: { id } });
+  if (!existing) throw Errors.notFound('Notification not found');
+  if (existing.status !== 'FAILED' && existing.status !== 'QUEUED') {
+    throw Errors.unprocessable(
+      `Only FAILED or QUEUED notifications can be retried (current status: ${existing.status})`,
+      'RETRY_NOT_ALLOWED'
+    );
+  }
+
+  const adapterResult = await dispatchViaAdapter(existing.channel, {
+    recipientAddress: existing.recipientAddress,
+    subject: existing.subject,
+    message: existing.message,
+    simulateFailure: false,
+  });
+
+  return prisma.notification.update({
+    where: { id },
+    data: {
+      status: adapterResult.status,
+      providerName: adapterResult.providerName,
+      providerMessageId: adapterResult.providerMessageId,
+      errorMessage: adapterResult.errorMessage || null,
+      retryCount: existing.retryCount + 1,
+      sentAt: adapterResult.sentAt,
+      deliveredAt: adapterResult.deliveredAt,
+    },
+  });
 }
 
 export async function listNotifications(query) {
@@ -167,7 +245,7 @@ export async function listNotifications(query) {
     ];
   }
 
-  const [items, total, grouped] = await Promise.all([
+  const [items, total, grouped, unreadCount] = await Promise.all([
     prisma.notification.findMany({
       where,
       include: { template: { select: { code: true, eventType: true } } },
@@ -180,6 +258,7 @@ export async function listNotifications(query) {
       by: ['status'],
       _count: { _all: true },
     }),
+    prisma.notification.count({ where: { isRead: false } }),
   ]);
 
   const statusCounts = { QUEUED: 0, SIMULATED: 0, SENT: 0, DELIVERED: 0, FAILED: 0 };
@@ -190,6 +269,7 @@ export async function listNotifications(query) {
   return {
     items,
     statusCounts,
+    unreadCount,
     pagination: buildPaginationMeta(page, limit, total),
   };
 }

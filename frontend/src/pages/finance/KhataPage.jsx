@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { MessageCircle, BookOpen, Wallet, AlertTriangle, IndianRupee } from 'lucide-react';
+import { MessageCircle, BookOpen, Wallet, AlertTriangle, IndianRupee, Printer } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import {
@@ -96,11 +96,22 @@ export default function KhataPage() {
           columns={[
             { key: 'farmerId', label: 'Farmer ID' },
             { key: 'farmerName', label: 'Farmer' },
+            { key: 'phone', label: 'Contact', render: (r) => r.phone || '—' },
             { key: 'villageName', label: 'Village' },
             { key: 'totalInvoiced', label: 'Invoiced', align: 'right', render: (r) => formatINR(r.totalInvoiced) },
             { key: 'totalPaid', label: 'Paid', align: 'right', render: (r) => formatINR(r.totalPaid) },
             { key: 'outstandingBalance', label: 'Outstanding', align: 'right', render: (r) => formatINR(r.outstandingBalance) },
             { key: 'overdueAmount', label: 'Overdue', align: 'right', render: (r) => formatINR(r.overdueAmount) },
+            {
+              key: 'paymentStatus',
+              label: 'Status',
+              render: (r) => (
+                <div className="flex items-center gap-1">
+                  <StatusBadge status={r.paymentStatus} />
+                  {r.isOverdue && <StatusBadge status="OVERDUE" />}
+                </div>
+              ),
+            },
             { key: 'nextDueDate', label: 'Due Date', render: (r) => formatDateIST(r.nextDueDate) },
             { key: 'expectedMandiDate', label: 'Mandi Date', render: (r) => formatDateIST(r.expectedMandiDate) },
             {
@@ -139,20 +150,28 @@ export default function KhataPage() {
         {ledgerQuery.isError && <ErrorState message={extractErrorMessage(ledgerQuery.error)} />}
         {ledgerQuery.data && (
           <div className="space-y-5">
-            <div className="flex items-center justify-between rounded-card border border-border bg-app-bg p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border bg-app-bg p-4">
               <div>
-                <p className="text-[12px] text-muted">Authoritative Running Balance</p>
+                <p className="text-[12px] text-muted">
+                  Authoritative Running Balance {ledgerQuery.data.phone ? `· ${ledgerQuery.data.phone}` : ''}
+                </p>
                 <p className="text-[22px] font-semibold text-ink">{formatINRPrecise(ledgerQuery.data.currentBalance)}</p>
               </div>
-              {ledgerQuery.data.currentBalance > 0 && (
-                <Button
-                  icon={MessageCircle}
-                  loading={remindMut.isPending}
-                  onClick={() => remindMut.mutate(ledgerQuery.data.farmerId)}
-                >
-                  Send Hindi Reminder
+              <div className="flex gap-2 no-print">
+                <Button variant="outline" size="sm" icon={Printer} onClick={() => window.print()}>
+                  Print Statement
                 </Button>
-              )}
+                {ledgerQuery.data.currentBalance > 0 && (
+                  <Button
+                    size="sm"
+                    icon={MessageCircle}
+                    loading={remindMut.isPending}
+                    onClick={() => remindMut.mutate(ledgerQuery.data.farmerId)}
+                  >
+                    Send Hindi Reminder
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div>
@@ -166,6 +185,20 @@ export default function KhataPage() {
                   { key: 'debit', label: 'Debit', align: 'right', render: (r) => (r.debit > 0 ? formatINRPrecise(r.debit) : '—') },
                   { key: 'credit', label: 'Credit', align: 'right', render: (r) => (r.credit > 0 ? formatINRPrecise(r.credit) : '—') },
                   { key: 'runningBalance', label: 'Balance', align: 'right', render: (r) => formatINRPrecise(r.runningBalance) },
+                ]}
+              />
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-[14px] font-semibold text-ink">Payment Reminder History</h3>
+              <DataTable
+                data={ledgerQuery.data.reminderHistory || []}
+                emptyTitle="No payment reminders sent yet"
+                columns={[
+                  { key: 'code', label: 'Ref #' },
+                  { key: 'createdAt', label: 'Sent', render: (r) => formatDateIST(r.createdAt) },
+                  { key: 'channel', label: 'Channel' },
+                  { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
                 ]}
               />
             </div>

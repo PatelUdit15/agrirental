@@ -1,3 +1,6 @@
+import { Errors } from './AppError.js';
+import { isValidDateString } from './validators.js';
+
 // Asia/Kolkata is fixed UTC+05:30 with no daylight saving time.
 const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 
@@ -62,11 +65,32 @@ export function resolveReportingPeriod({ period = 'season', startDate, endDate, 
     };
   }
 
-  if (p === 'custom' && startDate && endDate) {
+  if (p === 'month') {
+    const startUtc = istMidnightToUtc(parts.year, parts.month, 1);
+    const nextMonth = parts.month === 12 ? 1 : parts.month + 1;
+    const nextYear = parts.month === 12 ? parts.year + 1 : parts.year;
+    const endUtc = istMidnightToUtc(nextYear, nextMonth, 1);
+    return {
+      period: 'month',
+      label: 'This Month',
+      startUtc,
+      endUtc,
+      startDateIst: formatIstIsoDate(startUtc),
+      endDateIst: formatIstIsoDate(new Date(endUtc.getTime() - 1000)),
+    };
+  }
+
+  if (p === 'custom') {
+    if (!startDate || !endDate) {
+      throw Errors.badRequest('Custom period requires both startDate and endDate', 'MISSING_DATE_RANGE');
+    }
+    if (!isValidDateString(startDate) || !isValidDateString(endDate)) {
+      throw Errors.badRequest('Invalid custom date format; expected YYYY-MM-DD', 'INVALID_DATE_RANGE');
+    }
     const startUtc = parseIstDateStringToUtcStart(startDate);
     const endUtc = parseIstDateStringToUtcEndExclusive(endDate);
     if (Number.isNaN(startUtc.getTime()) || Number.isNaN(endUtc.getTime()) || endUtc <= startUtc) {
-      throw new Error('Invalid custom date range');
+      throw Errors.badRequest('endDate must be on or after startDate', 'INVALID_DATE_RANGE');
     }
     return {
       period: 'custom',
