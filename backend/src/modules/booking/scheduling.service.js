@@ -36,6 +36,13 @@ const DEFAULT_WEIGHTS = {
 /**
  * Checks whether a half-open [startA, endA) overlaps [startB, endB).
  */
+function humanizeFuelBadge(status) {
+  if (status === 'READY') return 'Fuel Ready';
+  if (status === 'REFUEL_REQUIRED') return 'Refill Required';
+  if (status === 'INSUFFICIENT_FUEL') return 'Fuel Shortage';
+  return 'Available';
+}
+
 function intervalsOverlap(startA, endA, startB, endB) {
   return startA < endB && endA > startB;
 }
@@ -283,8 +290,11 @@ export async function recommendAllocations({
       blockingReasons.push(...weather.reasons);
     }
 
-    // Check which resource kinds are needed
-    const needsOperator = requiredKinds.includes('OPERATOR') && svc.includes_operator;
+    // Check which resource kinds are needed (with fallback for custom services without service_resources rows)
+    const hasConfiguredResources = requiredKinds.length > 0;
+    const needsOperator = hasConfiguredResources
+      ? (requiredKinds.includes('OPERATOR') && svc.includes_operator)
+      : Boolean(svc.includes_operator);
     const isSmallTool = svc.code === 'SVC-SMALL-TOOL' || requiredKinds.includes('SMALL_TOOL');
 
     // Separate primary machine kind vs attachment kind
@@ -334,6 +344,18 @@ export async function recommendAllocations({
         [typeCode]
       );
       primaryCandidates = mRes.rows;
+    } else {
+      // Custom service (e.g. SVC-THRESHER) without explicit service_resources: fallback to active HEAVY_MACHINEs
+      const mRes = await client.query(
+        `SELECT e.id, e."equipmentCode", e.name, e.condition::text AS condition, e."equipmentTypeId",
+                et.code AS type_code, fc.home_village_id, fc.effective_travel_kmph
+         FROM equipment e
+         LEFT JOIN equipment_types et ON et.id = e."equipmentTypeId"
+         LEFT JOIN equipment_fuel_configs fc ON fc.equipment_id = e.id
+         WHERE e."isActive" = true AND e.category = 'HEAVY_MACHINE'
+         ORDER BY (CASE WHEN e."equipmentCode" ~ '^(EQ|TL)-' THEN 0 ELSE 1 END), e."equipmentCode" ASC`
+      );
+      primaryCandidates = mRes.rows;
     }
 
     // 3. Load compatible attachment candidates (if required)
@@ -357,17 +379,21 @@ export async function recommendAllocations({
     const compatRes = await client.query(`SELECT "primaryTypeId", "attachmentTypeId" FROM equipment_compatibility WHERE "isActive" = true`);
     const compatSet = new Set(compatRes.rows.map((r) => `${r.primaryTypeId}:${r.attachmentTypeId}`));
 
-    // 4. Filter primary machines through hard constraints
+    // 4. Filter primary machines through hard constraints & capture visibility for UI
     const eligiblePrimaries = [];
+    const allPrimaries = [];
     const primaryRejections = [];
     for (const pm of primaryCandidates) {
       if (isSmallTool && pm.currently_checked_out) {
-        primaryRejections.push(`${pm.equipmentCode}: currently checked out${pm.overdue_conflict ? ' (OVERDUE!)' : ''}`);
+        const reason = `Currently checked out${pm.overdue_conflict ? ' (OVERDUE!)' : ''}`;
+        primaryRejections.push(`${pm.equipmentCode}: ${reason}`);
+        allPrimaries.push({ id: pm.id, code: pm.equipmentCode, name: pm.name, typeCode: pm.type_code, condition: pm.condition, eligible: false, reason });
         continue;
       }
       const maint = await evaluateMaintenanceEligibility(client, pm.id, isSmallTool ? 0 : productiveHours);
       if (!maint.eligible) {
         primaryRejections.push(`${pm.equipmentCode}: ${maint.reason}`);
+        allPrimaries.push({ id: pm.id, code: pm.equipmentCode, name: pm.name, typeCode: pm.type_code, condition: pm.condition, eligible: false, reason: maint.reason });
         continue;
       }
       const tt = await evaluateResourceTimeAndTravel(client, {
@@ -383,6 +409,7 @@ export async function recommendAllocations({
       });
       if (!tt.feasible) {
         primaryRejections.push(`${pm.equipmentCode}: ${tt.reason}`);
+        allPrimaries.push({ id: pm.id, code: pm.equipmentCode, name: pm.name, typeCode: pm.type_code, condition: pm.condition, eligible: false, reason: tt.reason });
         continue;
       }
       const fuel = isSmallTool
@@ -394,6 +421,15 @@ export async function recommendAllocations({
             nextTravelKm: tt.travelAfter?.distanceKm || 0,
           }, client);
       eligiblePrimaries.push({ ...pm, maint, tt, fuel });
+      allPrimaries.push({
+        id: pm.id,
+        code: pm.equipmentCode,
+        name: pm.name,
+        typeCode: pm.type_code,
+        condition: pm.condition,
+        eligible: true,
+        reason: fuel.status === 'READY' ? `Ready (${fuel.currentEstimatedL} L)` : humanizeFuelBadge(fuel.status),
+      });
     }
 
     if (eligiblePrimaries.length === 0) {
@@ -402,12 +438,14 @@ export async function recommendAllocations({
 
     // 5. Filter attachments
     const eligibleAttachments = [];
+    const allAttachments = [];
     const attRejections = [];
     if (attachmentKind) {
       for (const att of attachmentCandidates) {
         const maint = await evaluateMaintenanceEligibility(client, att.id, 0);
         if (!maint.eligible) {
           attRejections.push(`${att.equipmentCode}: ${maint.reason}`);
+          allAttachments.push({ id: att.id, code: att.equipmentCode, name: att.name, typeCode: att.type_code, condition: att.condition, eligible: false, reason: maint.reason });
           continue;
         }
         const tt = await evaluateResourceTimeAndTravel(client, {
@@ -422,9 +460,11 @@ export async function recommendAllocations({
         });
         if (!tt.feasible) {
           attRejections.push(`${att.equipmentCode}: ${tt.reason}`);
+          allAttachments.push({ id: att.id, code: att.equipmentCode, name: att.name, typeCode: att.type_code, condition: att.condition, eligible: false, reason: tt.reason });
           continue;
         }
         eligibleAttachments.push({ ...att, maint, tt });
+        allAttachments.push({ id: att.id, code: att.equipmentCode, name: att.name, typeCode: att.type_code, condition: att.condition, eligible: true, reason: 'Available' });
       }
       if (eligibleAttachments.length === 0) {
         blockingReasons.push(`No available ${attachmentKind} attachment. ${attRejections.slice(0, 2).join(' | ')}`);
@@ -433,9 +473,10 @@ export async function recommendAllocations({
 
     // 6. Filter qualified, non-leave, non-overlapping operators
     const eligibleOperators = [];
+    const allOperators = [];
     const opRejections = [];
     if (needsOperator) {
-      const skillKind = attachmentKind || primaryKind;
+      const skillKind = attachmentKind || primaryKind || 'TRACTOR';
       const dayOfWeek = new Date(reqStart.getTime() + 5.5 * 60 * 60 * 1000).getUTCDay(); // IST day
       const opsRes = await client.query(
         `SELECT o.id, o.code, o.full_name, o.home_village_id, o.working_days,
@@ -457,16 +498,22 @@ export async function recommendAllocations({
       );
 
       for (const op of opsRes.rows) {
-        if (!op.has_skill) {
-          opRejections.push(`${op.code}: lacks ${skillKind} qualification`);
+        if (hasConfiguredResources && !op.has_skill) {
+          const reason = `Lacks ${skillKind} qualification`;
+          opRejections.push(`${op.code}: ${reason}`);
+          allOperators.push({ id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today, eligible: false, reason });
           continue;
         }
         if (op.on_leave) {
-          opRejections.push(`${op.code}: on approved leave`);
+          const reason = 'On approved leave';
+          opRejections.push(`${op.code}: ${reason}`);
+          allOperators.push({ id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today, eligible: false, reason });
           continue;
         }
         if (Array.isArray(op.working_days) && !op.working_days.includes(dayOfWeek)) {
-          opRejections.push(`${op.code}: off shift on requested day`);
+          const reason = 'Off shift on requested day';
+          opRejections.push(`${op.code}: ${reason}`);
+          allOperators.push({ id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today, eligible: false, reason });
           continue;
         }
         const tt = await evaluateResourceTimeAndTravel(client, {
@@ -481,9 +528,11 @@ export async function recommendAllocations({
         });
         if (!tt.feasible) {
           opRejections.push(`${op.code}: ${tt.reason}`);
+          allOperators.push({ id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today, eligible: false, reason: tt.reason });
           continue;
         }
         eligibleOperators.push({ ...op, tt });
+        allOperators.push({ id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today, eligible: true, reason: `Available (${op.jobs_today || 0} jobs today)` });
       }
       if (eligibleOperators.length === 0) {
         blockingReasons.push(`No qualified operator available. ${opRejections.slice(0, 3).join(' | ')}`);
@@ -592,6 +641,9 @@ export async function recommendAllocations({
       availablePrimaries: eligiblePrimaries.map((p) => ({ id: p.id, code: p.equipmentCode, name: p.name, typeCode: p.type_code, fuelStatus: p.fuel?.status, currentEstimatedL: p.fuel?.currentEstimatedL })),
       availableAttachments: eligibleAttachments.map((a) => ({ id: a.id, code: a.equipmentCode, name: a.name, typeCode: a.type_code })),
       availableOperators: eligibleOperators.map((o) => ({ id: o.id, code: o.code, name: o.full_name, jobsToday: o.jobs_today })),
+      allPrimaries,
+      allAttachments,
+      allOperators,
       blockingReasons,
       alternativeSuggestions: alternativeSuggestions.slice(0, 4),
       rejectionsSummary: {

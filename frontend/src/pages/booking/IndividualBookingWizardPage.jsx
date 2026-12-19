@@ -354,6 +354,49 @@ export default function IndividualBookingWizardPage() {
             </div>
           </div>
 
+          {/* Fleet & Operator Live Availability Summary (shows both available AND why others are busy/broken) */}
+          <div className="rounded-card border border-border bg-card p-4">
+            <div className="mb-2 text-[14px] font-semibold text-ink">Live Machine & Operator Availability for Selected Window</div>
+            <div className="grid grid-cols-1 gap-4 text-[12px] md:grid-cols-3">
+              <div>
+                <div className="mb-1 font-semibold text-muted">Primary Machines ({(recResult.availablePrimaries || []).length} / {(recResult.allPrimaries || []).length} available)</div>
+                <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+                  {(recResult.allPrimaries || []).map((m) => (
+                    <div key={m.id} className="flex items-center justify-between gap-2 rounded border border-border px-2 py-1">
+                      <span className="font-medium text-ink">{m.code}</span>
+                      <span className={m.eligible ? 'text-success font-medium' : 'text-danger text-right'}>{m.eligible ? m.reason : m.reason}</span>
+                    </div>
+                  ))}
+                  {(recResult.allPrimaries || []).length === 0 && <div className="text-muted">No machines found for this category.</div>}
+                </div>
+              </div>
+              <div>
+                <div className="mb-1 font-semibold text-muted">Attachments ({(recResult.availableAttachments || []).length} / {(recResult.allAttachments || []).length} available)</div>
+                <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+                  {(recResult.allAttachments || []).map((a) => (
+                    <div key={a.id} className="flex items-center justify-between gap-2 rounded border border-border px-2 py-1">
+                      <span className="font-medium text-ink">{a.code}</span>
+                      <span className={a.eligible ? 'text-success font-medium' : 'text-danger text-right'}>{a.reason}</span>
+                    </div>
+                  ))}
+                  {(recResult.allAttachments || []).length === 0 && <div className="text-muted">No separate attachment required.</div>}
+                </div>
+              </div>
+              <div>
+                <div className="mb-1 font-semibold text-muted">Operators ({(recResult.availableOperators || []).length} / {(recResult.allOperators || []).length} qualified & free)</div>
+                <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+                  {(recResult.allOperators || []).map((o) => (
+                    <div key={o.id} className="flex items-center justify-between gap-2 rounded border border-border px-2 py-1">
+                      <span className="font-medium text-ink">{o.code} {o.name}</span>
+                      <span className={o.eligible ? 'text-success font-medium' : 'text-danger text-right'}>{o.reason}</span>
+                    </div>
+                  ))}
+                  {(recResult.allOperators || []).length === 0 && <div className="text-muted">Self-service (no operator required).</div>}
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Direct Machine / Attachment / Operator Picker */}
           <div className="rounded-card border border-border bg-card p-4">
             <div className="mb-2 text-[14px] font-semibold text-ink">Select or Customize Machine, Attachment & Operator</div>
@@ -509,7 +552,31 @@ export default function IndividualBookingWizardPage() {
       )}
 
       {/* Step 4: Allocation Review Panel & Atomic Confirm */}
-      {step === 4 && (selectedCombo || manualSel.primaryId) && (
+      {step === 4 && (() => {
+        if (!selectedCombo && !manualSel.primaryId) {
+          return (
+            <div className="rounded-card border border-border bg-card p-6 text-center space-y-3">
+              <p className="text-[14px] font-medium text-ink">No machine selected yet for confirmation.</p>
+              <p className="text-[13px] text-muted">Return to Step 3 to pick a machine & operator, or place the request on the Fair Waiting List.</p>
+              <div className="flex justify-center gap-2">
+                <Button variant="outline" onClick={() => setStep(3)}>Back to Step 3</Button>
+                <Button onClick={() => handleSubmit('WAITLIST')} loading={saveMut.isPending}>Place on Fair Waitlist</Button>
+              </div>
+            </div>
+          );
+        }
+        const chosenPrimary = (recResult?.availablePrimaries || []).find((p) => p.id === manualSel.primaryId)
+          || (recResult?.allPrimaries || []).find((p) => p.id === manualSel.primaryId)
+          || selectedCombo?.primaryEquipment;
+        const chosenAttachment = (recResult?.availableAttachments || []).find((a) => a.id === manualSel.attachmentId)
+          || (recResult?.allAttachments || []).find((a) => a.id === manualSel.attachmentId)
+          || selectedCombo?.attachmentEquipment;
+        const chosenOperator = (recResult?.availableOperators || []).find((o) => o.id === manualSel.operatorId)
+          || (recResult?.allOperators || []).find((o) => o.id === manualSel.operatorId)
+          || selectedCombo?.operator;
+        const startIso = selectedCombo?.requestedStart || recResult?.requestedWindow?.start || new Date(form.requestedStart).toISOString();
+        const endIso = selectedCombo?.requestedEnd || recResult?.requestedWindow?.end || startIso;
+        return (
         <div className="space-y-4 rounded-card border border-border bg-card p-5">
           <div className="flex items-center gap-2 text-[16px] font-semibold text-ink">
             <ShieldCheck className="h-5 w-5 text-primary" /> Allocation Review Panel
@@ -517,20 +584,16 @@ export default function IndividualBookingWizardPage() {
           <div className="grid grid-cols-1 gap-4 text-[13px] md:grid-cols-2">
             <div className="rounded-lg border border-border bg-app-bg p-3 space-y-1">
               <div className="font-semibold text-ink">Farmer & Field</div>
-              <div>{selectedFarmer?.full_name} ({selectedFarmer?.phone})</div>
-              <div>{selectedField?.name} — {selectedField?.village_name} ({Number(selectedField?.standardized_acres || 0).toFixed(2)} acres)</div>
-              <div>Crop: {form.cropType} · Urgency: {form.urgency}</div>
+              <div>{selectedFarmer?.full_name || '—'} ({selectedFarmer?.phone || '—'})</div>
+              <div>{selectedField?.name || '—'} — {selectedField?.village_name || '—'} ({Number(selectedField?.standardized_acres || 0).toFixed(2)} acres)</div>
+              <div>Crop: {form.cropType || '—'} · Urgency: {form.urgency} · Rate: {appliedRate > 0 ? formatINR(appliedRate) : 'TBD'}</div>
             </div>
             <div className="rounded-lg border border-border bg-app-bg p-3 space-y-1">
               <div className="font-semibold text-ink">Selected Resources & Schedule</div>
-              <div>Machine: {(recResult?.availablePrimaries || []).find((p) => p.id === manualSel.primaryId)?.code || selectedCombo.primaryEquipment.code} — {(recResult?.availablePrimaries || []).find((p) => p.id === manualSel.primaryId)?.name || selectedCombo.primaryEquipment.name}</div>
-              {(manualSel.attachmentId || selectedCombo.attachmentEquipment) && (
-                <div>Attachment: {(recResult?.availableAttachments || []).find((a) => a.id === manualSel.attachmentId)?.code || selectedCombo.attachmentEquipment?.code} — {(recResult?.availableAttachments || []).find((a) => a.id === manualSel.attachmentId)?.name || selectedCombo.attachmentEquipment?.name}</div>
-              )}
-              {(manualSel.operatorId || selectedCombo.operator) && (
-                <div>Operator: {(recResult?.availableOperators || []).find((o) => o.id === manualSel.operatorId)?.code || selectedCombo.operator?.code} — {(recResult?.availableOperators || []).find((o) => o.id === manualSel.operatorId)?.name || selectedCombo.operator?.name}</div>
-              )}
-              <div>Schedule: {formatDateTimeIST(selectedCombo.requestedStart)} → {formatDateTimeIST(selectedCombo.requestedEnd)}</div>
+              <div>Machine: {chosenPrimary?.code || 'None'} — {chosenPrimary?.name || 'Not assigned'}</div>
+              {chosenAttachment && <div>Attachment: {chosenAttachment.code} — {chosenAttachment.name}</div>}
+              {chosenOperator && <div>Operator: {chosenOperator.code} — {chosenOperator.name}</div>}
+              <div>Schedule: {formatDateTimeIST(startIso)} → {formatDateTimeIST(endIso)}</div>
             </div>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -550,7 +613,8 @@ export default function IndividualBookingWizardPage() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
