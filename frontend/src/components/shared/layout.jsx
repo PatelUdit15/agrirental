@@ -4,7 +4,7 @@ import { Bell, LogOut, Menu, X, Tractor, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { api } from '../../services/api.js';
-import { NAV_GROUPS, hasPermission } from '../../config/navigation.js';
+import { NAV_GROUPS, hasPermission, hasRole } from '../../config/navigation.js';
 import { extractErrorMessage, humanizeEnum } from '../../utils/format.js';
 import { Modal } from './overlays.jsx';
 import { Button, Input } from './primitives.jsx';
@@ -37,7 +37,11 @@ export function Sidebar({ mobileOpen, onClose }) {
 
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
         {NAV_GROUPS.map((group) => {
-          const visibleItems = group.items.filter((item) => hasPermission(user, item.permissions));
+          const visibleItems = group.items.filter(
+            (item) =>
+              (!item.roles || hasRole(user, item.roles)) &&
+              hasPermission(user, item.permissions)
+          );
           if (visibleItems.length === 0) return null;
           return (
             <div key={group.label}>

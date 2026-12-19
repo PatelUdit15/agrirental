@@ -22,6 +22,8 @@ import depositsRoutes from './modules/finance/deposits/deposits.routes.js';
 import integrationsRoutes from './modules/integrations/integrations.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
+import operatorRoutes from './modules/operator/operator.routes.js';
+import inventoryMaintenanceRoutes from './modules/inventory-maintenance/routes.js';
 
 export function createApp() {
   const app = express();
@@ -83,6 +85,12 @@ export function createApp() {
   app.use('/api/v1/finance/subsidies', subsidiesRoutes);
   app.use('/api/v1/finance/deposits', depositsRoutes);
   app.use('/api/v1/integrations', integrationsRoutes);
+
+  // Operator portal routes (Ritesh scope)
+  app.use('/api/v1/operator', operatorRoutes);
+
+  // Inventory & Maintenance routes (Rohit scope)
+  app.use('/api/v1', inventoryMaintenanceRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
