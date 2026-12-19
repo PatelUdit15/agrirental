@@ -206,14 +206,14 @@ async function checkoutTool(payload, user, req) {
     );
   }
 
-  // Only SUPER_ADMIN or INVENTORY_MANAGER may override default daily rate / deposit
-  const canOverridePricing = user?.role === 'SUPER_ADMIN' || user?.role === 'INVENTORY_MANAGER';
+  // Only SUPER_ADMIN or FLEET_MANAGER may override default daily rate / deposit
+  const canOverridePricing = user?.role === 'SUPER_ADMIN' || user?.role === 'FLEET_MANAGER';
   if (
     !canOverridePricing &&
     (payload.dailyRate !== undefined || payload.lateDailyRate !== undefined || payload.securityDeposit !== undefined)
   ) {
     throw errors.forbidden(
-      'Only SUPER_ADMIN or INVENTORY_MANAGER may override tool rental rates or security deposits.',
+      'Only SUPER_ADMIN or FLEET_MANAGER may override tool rental rates or security deposits.',
       'PRICING_OVERRIDE_FORBIDDEN'
     );
   }

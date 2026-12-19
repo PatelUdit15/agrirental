@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RotateCcw } from 'lucide-react';
+import { Plus, RotateCcw, CheckCircle2 } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { hasPermission } from '../../config/navigation.js';
 import {
   PageHeader,
   Button,
@@ -18,7 +20,7 @@ import {
   ConfirmDialog,
   ErrorState,
 } from '../../components/shared/index.js';
-import { extractErrorMessage, formatDateIST, formatINRPrecise, safeIsoFromDateInput } from '../../utils/format.js';
+import { extractErrorMessage, formatDateIST, formatINRPrecise, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
 
 const INITIAL_PAYMENT_FORM = {
   farmerId: '',
@@ -37,6 +39,8 @@ const INITIAL_PAYMENT_FORM = {
 };
 
 export default function PaymentsPage() {
+  const { user } = useAuth();
+  const canWrite = hasPermission(user, ['finance:payments:write']);
   const toast = useToast();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
@@ -45,6 +49,16 @@ export default function PaymentsPage() {
   const [recordOpen, setRecordOpen] = useState(false);
   const [reverseTarget, setReverseTarget] = useState(null);
   const [reverseReason, setReverseReason] = useState('');
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [confirmForm, setConfirmForm] = useState({
+    method: 'CASH',
+    referenceNumber: '',
+    upiTransactionRef: '',
+    collectedAt: todayIstIso(),
+    invoiceId: '',
+    allocationAmount: '',
+    notes: '',
+  });
 
   const [form, setForm] = useState({ ...INITIAL_PAYMENT_FORM });
   const [allocationTouched, setAllocationTouched] = useState(false);
@@ -105,6 +119,63 @@ export default function PaymentsPage() {
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
+
+  const confirmOpenInvQuery = useQuery({
+    queryKey: ['open-invoices-for-confirm', confirmTarget?.farmerId],
+    queryFn: () =>
+      unwrap(api.get('/finance/invoices', { params: { farmerId: confirmTarget.farmerId, limit: 50 } })),
+    enabled: Boolean(confirmTarget?.farmerId),
+  });
+
+  const confirmMut = useMutation({
+    mutationFn: ({ id, payload }) => unwrap(api.post(`/finance/payments/${id}/confirm`, payload)),
+    onSuccess: (p) => {
+      toast.success(`Payment ${p.paymentNumber} confirmed`);
+      setConfirmTarget(null);
+      invalidatePaymentRelated();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const openConfirmModal = (row) => {
+    setConfirmTarget(row);
+    setConfirmForm({
+      method: row.method === 'UPI' || row.method === 'BANK_TRANSFER' ? row.method : 'CASH',
+      referenceNumber: row.referenceNumber || '',
+      upiTransactionRef: row.upiTransactionRef || '',
+      collectedAt: todayIstIso(),
+      invoiceId: '',
+      allocationAmount: String(Number(row.amount)),
+      notes: '',
+    });
+  };
+
+  const handleConfirm = () => {
+    if (confirmForm.method === 'UPI' && !confirmForm.upiTransactionRef.trim()) {
+      toast.error('UPI UTR reference is required to confirm payment');
+      return;
+    }
+    const collectedIso = safeIsoFromDateInput(confirmForm.collectedAt);
+    if (!collectedIso) {
+      toast.error('Please enter a valid confirmation date');
+      return;
+    }
+    const allocations =
+      confirmForm.invoiceId && Number(confirmForm.allocationAmount) > 0
+        ? [{ invoiceId: confirmForm.invoiceId, amount: Number(confirmForm.allocationAmount) }]
+        : [];
+    confirmMut.mutate({
+      id: confirmTarget.id,
+      payload: {
+        method: confirmForm.method,
+        referenceNumber: confirmForm.referenceNumber.trim() || null,
+        upiTransactionRef: confirmForm.method === 'UPI' ? confirmForm.upiTransactionRef.trim() : null,
+        collectedAt: collectedIso,
+        notes: confirmForm.notes.trim() || null,
+        allocations,
+      },
+    });
+  };
 
   const handleRecord = () => {
     const allocations =
@@ -202,21 +273,37 @@ export default function PaymentsPage() {
                 key: 'actions',
                 label: 'Actions',
                 align: 'right',
-                render: (row) =>
-                  row.status !== 'REVERSED' ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={RotateCcw}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setReverseTarget(row);
-                        setReverseReason('');
-                      }}
-                    >
-                      Reverse
-                    </Button>
-                  ) : null,
+                render: (row) => (
+                  <div className="inline-flex items-center gap-1">
+                    {canWrite && row.status === 'PENDING' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={CheckCircle2}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openConfirmModal(row);
+                        }}
+                      >
+                        Confirm Paid
+                      </Button>
+                    )}
+                    {row.status !== 'REVERSED' && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={RotateCcw}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setReverseTarget(row);
+                          setReverseReason('');
+                        }}
+                      >
+                        Reverse
+                      </Button>
+                    )}
+                  </div>
+                ),
               },
             ]}
           />
@@ -364,6 +451,92 @@ export default function PaymentsPage() {
             </label>
           </div>
           <Textarea label="Notes" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(confirmTarget)}
+        onClose={() => setConfirmTarget(null)}
+        title={`Confirm Payment — ${confirmTarget?.paymentNumber || ''}`}
+        description={
+          confirmTarget
+            ? `Confirm receipt of ${formatINRPrecise(confirmTarget.amount)} from ${confirmTarget.farmerNameSnapshot}. Optionally allocate it directly to an open invoice.`
+            : ''
+        }
+        footer={
+          <>
+            <Button variant="outline" disabled={confirmMut.isPending} onClick={() => setConfirmTarget(null)}>
+              Cancel
+            </Button>
+            <Button loading={confirmMut.isPending} onClick={handleConfirm}>
+              Confirm Payment
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select
+              label="Received Via"
+              required
+              value={confirmForm.method}
+              onChange={(e) => setConfirmForm({ ...confirmForm, method: e.target.value })}
+              options={[
+                { value: 'CASH', label: 'Cash' },
+                { value: 'UPI', label: 'UPI (Manual Verified UTR)' },
+                { value: 'BANK_TRANSFER', label: 'Bank Transfer' },
+              ]}
+            />
+            <Input
+              label="Confirmation Date"
+              type="date"
+              required
+              value={confirmForm.collectedAt}
+              onChange={(e) => setConfirmForm({ ...confirmForm, collectedAt: e.target.value })}
+            />
+          </div>
+          {confirmForm.method === 'UPI' ? (
+            <Input
+              label="UPI UTR Reference"
+              required
+              placeholder="412345678901"
+              value={confirmForm.upiTransactionRef}
+              onChange={(e) => setConfirmForm({ ...confirmForm, upiTransactionRef: e.target.value })}
+            />
+          ) : (
+            <Input
+              label="Receipt / Reference # (Optional)"
+              value={confirmForm.referenceNumber}
+              onChange={(e) => setConfirmForm({ ...confirmForm, referenceNumber: e.target.value })}
+            />
+          )}
+          <div className="grid grid-cols-1 gap-4 rounded-btn border border-border bg-app-bg p-3.5 sm:grid-cols-2">
+            <Select
+              label="Allocate to Open Invoice (Optional)"
+              placeholder="Leave as Advance / Credit"
+              value={confirmForm.invoiceId}
+              onChange={(e) => setConfirmForm({ ...confirmForm, invoiceId: e.target.value })}
+              options={(confirmOpenInvQuery.data?.items || [])
+                .filter((i) => Number(i.outstandingAmount) > 0 && i.status !== 'CANCELLED')
+                .map((inv) => ({
+                  value: inv.id,
+                  label: `${inv.invoiceNumber} — Due ${formatINRPrecise(inv.outstandingAmount)}`,
+                }))}
+            />
+            <Input
+              label="Allocation Amount (₹)"
+              type="number"
+              step="0.01"
+              value={confirmForm.allocationAmount}
+              onChange={(e) => setConfirmForm({ ...confirmForm, allocationAmount: e.target.value })}
+            />
+          </div>
+          <Textarea
+            label="Notes (Optional)"
+            rows={2}
+            value={confirmForm.notes}
+            onChange={(e) => setConfirmForm({ ...confirmForm, notes: e.target.value })}
+          />
         </div>
       </Modal>
 

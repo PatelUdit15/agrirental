@@ -76,16 +76,15 @@ router.param('id', (_req, _res, next, val) => {
   return next();
 });
 
-const INV_ONLY = requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER);
-const INV_AND_MECH = requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC);
+const INV_ONLY = requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER);
+const INV_AND_MECH = requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.MECHANIC);
 const FLEET_CONTRACT = requireRoles(
   ROLES.SUPER_ADMIN,
-  ROLES.INVENTORY_MANAGER,
-  ROLES.MECHANIC,
   ROLES.FLEET_MANAGER,
+  ROLES.MECHANIC,
   ROLES.BOOKING_MANAGER
 );
-const FINANCE_CONTRACT = requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.ACCOUNTANT);
+const FINANCE_CONTRACT = requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.ACCOUNTANT);
 
 // Protect all inventory & maintenance endpoints with Daksh's JWT auth
 router.use(authenticate);
@@ -316,7 +315,7 @@ router.patch(
 // Deposits (Liability Ledger)
 router.get(
   '/deposits',
-  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.ACCOUNTANT),
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.ACCOUNTANT),
   asyncHandler(async (req, res) => {
     sendSuccess(res, await toolsService.listDeposits(req.query), 'Security deposit liabilities loaded');
   })
@@ -342,7 +341,7 @@ router.post(
 // Fuel Logs
 router.get(
   '/fuel-logs',
-  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.ACCOUNTANT),
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.MECHANIC, ROLES.ACCOUNTANT),
   asyncHandler(async (req, res) => {
     const { items, summary, meta } = await fuelService.listFuelLogs(req.query);
     sendSuccess(res, { items, summary, meta }, 'Fuel logs loaded');
@@ -350,7 +349,7 @@ router.get(
 );
 router.post(
   '/fuel-logs',
-  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.OPERATOR),
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.MECHANIC, ROLES.OPERATOR),
   validate({ body: v.fuelLogCreateSchema }),
   asyncHandler(async (req, res) => {
     await assertOperatorOwnsAssignment(req.user, { equipmentId: req.body.equipmentId, jobId: req.body.jobId });
@@ -428,7 +427,7 @@ router.get(
 );
 router.post(
   '/breakdowns',
-  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.OPERATOR),
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.MECHANIC, ROLES.OPERATOR),
   validate({ body: v.breakdownCreateSchema }),
   asyncHandler(async (req, res) => {
     await assertOperatorOwnsAssignment(req.user, { equipmentId: req.body.equipmentId, jobId: req.body.activeJobId });
@@ -602,7 +601,7 @@ router.get(
 // Fuel Summary Report by Equipment / Operator / Job (Phase 2 §11)
 router.get(
   '/fuel-logs/summary',
-  requireRoles(ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC, ROLES.ACCOUNTANT),
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.MECHANIC, ROLES.ACCOUNTANT),
   asyncHandler(async (req, res) => {
     sendSuccess(res, await fuelService.getFuelSummaryByGroup(req.query.groupBy || 'equipment'), 'Fuel summary loaded');
   })

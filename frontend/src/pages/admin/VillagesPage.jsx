@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Pencil, MapPin } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
@@ -20,16 +20,21 @@ import {
 import { extractErrorMessage } from '../../utils/format.js';
 
 const EMPTY_FORM = {
-  code: '',
   name: '',
+  state: 'Madhya Pradesh',
   district: 'Indore',
   tehsil: '',
-  state: 'Madhya Pradesh',
   pincode: '',
   distanceKm: '',
   travelMinutes: '',
   isActive: true,
 };
+
+function threeLetters(str) {
+  const clean = String(str || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  if (!clean) return 'XXX';
+  return clean.slice(0, 3).padEnd(3, 'X');
+}
 
 export default function VillagesPage() {
   const { user } = useAuth();
@@ -42,6 +47,12 @@ export default function VillagesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
+
+  const locationsQuery = useQuery({
+    queryKey: ['master-locations'],
+    queryFn: () => unwrap(api.get('/admin/master-data/locations')),
+    staleTime: 10 * 60 * 1000,
+  });
 
   const query = useQuery({
     queryKey: ['master-villages', search, statusFilter],
@@ -61,8 +72,8 @@ export default function VillagesPage() {
       id
         ? unwrap(api.patch(`/admin/master-data/villages/${id}`, payload))
         : unwrap(api.post('/admin/master-data/villages', payload)),
-    onSuccess: () => {
-      toast.success(editing ? 'Village updated' : 'Village added');
+    onSuccess: (saved) => {
+      toast.success(editing ? 'Village updated' : `Village added (Code: ${saved?.code || 'Generated'})`);
       setModalOpen(false);
       setEditing(null);
       setForm(EMPTY_FORM);
@@ -71,6 +82,34 @@ export default function VillagesPage() {
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
+
+  const states = locationsQuery.data?.states || ['Madhya Pradesh', 'Gujarat'];
+  const districtsByState = locationsQuery.data?.districtsByState || {};
+
+  const districtOptions = useMemo(() => {
+    const base = districtsByState[form.state] || [];
+    const list = [...base];
+    if (form.district && !list.some((d) => d.toLowerCase() === form.district.toLowerCase())) {
+      list.unshift(form.district);
+    }
+    return list.map((d) => ({ value: d, label: d }));
+  }, [districtsByState, form.state, form.district]);
+
+  const codePreview = useMemo(() => {
+    if (editing?.code) return editing.code;
+    const prefix = `${threeLetters(form.name)}_${threeLetters(form.district)}`;
+    const existing = query.data?.items || [];
+    let maxSerial = 0;
+    const re = new RegExp(`^${prefix}_(\\d+)$`);
+    for (const v of existing) {
+      const m = String(v.code || '').match(re);
+      if (m) {
+        const n = Number.parseInt(m[1], 10);
+        if (n > maxSerial) maxSerial = n;
+      }
+    }
+    return `${prefix}_${String(maxSerial + 1).padStart(3, '0')}`;
+  }, [editing, form.name, form.district, query.data?.items]);
 
   const openCreate = () => {
     setEditing(null);
@@ -81,11 +120,10 @@ export default function VillagesPage() {
   const openEdit = (row) => {
     setEditing(row);
     setForm({
-      code: row.code || '',
       name: row.name || '',
+      state: states.includes(row.state) ? row.state : 'Madhya Pradesh',
       district: row.district || 'Indore',
       tehsil: row.tehsil || '',
-      state: row.state || 'Madhya Pradesh',
       pincode: row.pincode || '',
       distanceKm: row.distanceKm !== null && row.distanceKm !== undefined ? String(row.distanceKm) : '',
       travelMinutes: row.travelMinutes !== null && row.travelMinutes !== undefined ? String(row.travelMinutes) : '',
@@ -94,19 +132,27 @@ export default function VillagesPage() {
     setModalOpen(true);
   };
 
+  const handleStateChange = (nextState) => {
+    const nextList = districtsByState[nextState] || [];
+    setForm({
+      ...form,
+      state: nextState,
+      district: nextList[0] || '',
+    });
+  };
+
   const handleSave = () => {
-    if (!form.code.trim() || !form.name.trim() || !form.district.trim()) {
-      toast.error('Village code, name, and district are required');
+    if (!form.name.trim() || !form.state || !form.district) {
+      toast.error('Village name, state, and district are required');
       return;
     }
     saveMut.mutate({
       id: editing?.id || null,
       payload: {
-        code: form.code.trim().toUpperCase(),
         name: form.name.trim(),
-        district: form.district.trim(),
+        state: form.state,
+        district: form.district,
         tehsil: form.tehsil.trim() || null,
-        state: form.state.trim() || 'Madhya Pradesh',
         pincode: form.pincode.trim() || null,
         distanceKm: form.distanceKm === '' ? null : Number(form.distanceKm),
         travelMinutes: form.travelMinutes === '' ? null : Number(form.travelMinutes),
@@ -119,7 +165,7 @@ export default function VillagesPage() {
     <div>
       <PageHeader
         title="Villages Master"
-        subtitle="Manage served villages, districts, active status, and distance from the Dharti rental hub"
+        subtitle="Manage served villages across Madhya Pradesh & Gujarat with auto-generated village codes (ABC_XYZ_0XX)"
         actions={
           canWrite && (
             <Button icon={Plus} onClick={openCreate}>
@@ -153,9 +199,9 @@ export default function VillagesPage() {
           emptyIcon={MapPin}
           emptyTitle="No villages found"
           columns={[
-            { key: 'code', label: 'Code' },
+            { key: 'code', label: 'Village Code' },
             { key: 'name', label: 'Village Name' },
-            { key: 'district', label: 'District' },
+            { key: 'district', label: 'District / City' },
             { key: 'tehsil', label: 'Tehsil', render: (r) => r.tehsil || '—' },
             { key: 'state', label: 'State' },
             { key: 'distanceKm', label: 'Distance (km)', align: 'right', render: (r) => (r.distanceKm !== null ? `${r.distanceKm} km` : '—') },
@@ -184,7 +230,7 @@ export default function VillagesPage() {
         open={modalOpen}
         onClose={() => { setModalOpen(false); setEditing(null); setForm(EMPTY_FORM); }}
         title={editing ? `Edit Village — ${editing.name}` : 'Add Served Village'}
-        description="Reuses the live shared villages and village_travel_times tables."
+        description="Village code is auto-generated in format ABC_XYZ_0XX (Village + District + Serial)."
         footer={
           <>
             <Button variant="outline" onClick={() => { setModalOpen(false); setEditing(null); setForm(EMPTY_FORM); }}>
@@ -198,13 +244,37 @@ export default function VillagesPage() {
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Input label="Village Code" required value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="VLG-IND-09" />
-            <Input label="Village Name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Simrol" />
+            <Input
+              label="Village Name"
+              required
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="Simrol"
+            />
+            <Input
+              label={editing ? 'Village Code (Assigned)' : 'Village Code (Auto-generated)'}
+              value={codePreview}
+              disabled
+              helperText="Format: ABC_XYZ_0XX (assigned automatically on save)"
+            />
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Input label="District" required value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} />
+            <Select
+              label="State"
+              required
+              value={form.state}
+              onChange={(e) => handleStateChange(e.target.value)}
+              options={states.map((s) => ({ value: s, label: s }))}
+            />
+            <Select
+              label="District / City"
+              required
+              value={form.district}
+              onChange={(e) => setForm({ ...form, district: e.target.value })}
+              options={districtOptions}
+              placeholder="Select district"
+            />
             <Input label="Tehsil" value={form.tehsil} onChange={(e) => setForm({ ...form, tehsil: e.target.value })} />
-            <Input label="State" required value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} />
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Input label="Pincode" value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value })} />

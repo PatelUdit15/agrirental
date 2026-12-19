@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, IndianRupee, History, ShieldCheck } from 'lucide-react';
+import { Plus, Pencil, IndianRupee, History, ShieldCheck } from 'lucide-react';
 import { api, unwrap } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -12,17 +12,35 @@ import {
   StatusBadge,
   Modal,
   Input,
+  Select,
   Textarea,
   StatCard,
   ErrorState,
 } from '../../components/shared/index.js';
 import { extractErrorMessage, formatDateTimeIST, formatINR, humanizeEnum, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
 
+const EMPTY_CREATE = {
+  name: '',
+  billingUnit: 'PER_ACRE',
+  standardRate: '',
+  defaultDepositAmount: '',
+  includesOperator: true,
+  includesFuel: false,
+  defaultSetupMinutes: '15',
+  productivityPerHour: '',
+  effectiveFrom: todayIstIso(),
+  description: '',
+  changeReason: '',
+};
+
 export default function RentalPricingPage() {
   const { user } = useAuth();
   const canWrite = hasPermission(user, ['admin:settings:write']);
   const toast = useToast();
   const qc = useQueryClient();
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState(EMPTY_CREATE);
 
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({
@@ -40,12 +58,25 @@ export default function RentalPricingPage() {
     queryFn: () => unwrap(api.get('/admin/pricing/services')),
   });
 
+  const createMut = useMutation({
+    mutationFn: (payload) => unwrap(api.post('/admin/pricing/services', payload)),
+    onSuccess: () => {
+      toast.success('New rental service & pricing added');
+      setCreateOpen(false);
+      setCreateForm(EMPTY_CREATE);
+      qc.invalidateQueries({ queryKey: ['pricing-services'] });
+      qc.invalidateQueries({ queryKey: ['pricing-groups'] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
   const updateMut = useMutation({
     mutationFn: ({ id, payload }) => unwrap(api.put(`/admin/pricing/services/${id}`, payload)),
     onSuccess: () => {
       toast.success('Rental rate updated and recorded in pricing history');
       setEditing(null);
       qc.invalidateQueries({ queryKey: ['pricing-services'] });
+      qc.invalidateQueries({ queryKey: ['pricing-groups'] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -60,6 +91,35 @@ export default function RentalPricingPage() {
       defaultSetupMinutes: String(svc.defaultSetupMinutes ?? 15),
       effectiveFrom: todayIstIso(),
       changeReason: '',
+    });
+  };
+
+  const handleCreate = () => {
+    if (!createForm.name.trim()) {
+      toast.error('Service name is required');
+      return;
+    }
+    if (!Number(createForm.standardRate) || Number(createForm.standardRate) <= 0) {
+      toast.error('Standard rate must be greater than 0');
+      return;
+    }
+    const effIso = safeIsoFromDateInput(createForm.effectiveFrom);
+    if (!effIso) {
+      toast.error('Please choose a valid effective date');
+      return;
+    }
+    createMut.mutate({
+      name: createForm.name.trim(),
+      billingUnit: createForm.billingUnit,
+      standardRate: Number(createForm.standardRate),
+      defaultDepositAmount: createForm.defaultDepositAmount === '' ? null : Number(createForm.defaultDepositAmount),
+      includesOperator: createForm.includesOperator,
+      includesFuel: createForm.includesFuel,
+      defaultSetupMinutes: Number(createForm.defaultSetupMinutes || 15),
+      productivityPerHour: createForm.productivityPerHour === '' ? null : Number(createForm.productivityPerHour),
+      effectiveFrom: effIso,
+      description: createForm.description.trim() || null,
+      changeReason: createForm.changeReason.trim() || 'Initial rental pricing added',
     });
   };
 
@@ -100,7 +160,20 @@ export default function RentalPricingPage() {
     <div>
       <PageHeader
         title="Rental Pricing & Rate History"
-        subtitle="Configure baseline rental rates — confirmed bookings retain their historical booking_rate_snapshots untouched"
+        subtitle="Add or update rental service pricing — confirmed bookings retain their historical agreed rate untouched"
+        actions={
+          canWrite && (
+            <Button
+              icon={Plus}
+              onClick={() => {
+                setCreateForm({ ...EMPTY_CREATE, effectiveFrom: todayIstIso() });
+                setCreateOpen(true);
+              }}
+            >
+              Add Rental Pricing
+            </Button>
+          )
+        }
       />
 
       <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -137,9 +210,8 @@ export default function RentalPricingPage() {
               data={items}
               emptyTitle="No rental services found"
               columns={[
-                { key: 'code', label: 'Code' },
                 { key: 'name', label: 'Service Name' },
-                { key: 'billingUnit', label: 'Unit', render: (r) => humanizeEnum(r.billingUnit) },
+                { key: 'billingUnit', label: 'Billing Unit', render: (r) => humanizeEnum(r.billingUnit) },
                 {
                   key: 'standardRate',
                   label: 'Standard Rate',
@@ -199,11 +271,60 @@ export default function RentalPricingPage() {
         </div>
       )}
 
+      {/* Add Rental Pricing Modal */}
+      <Modal
+        open={createOpen}
+        onClose={() => { setCreateOpen(false); setCreateForm(EMPTY_CREATE); }}
+        title="Add Rental Service & Pricing"
+        description="Creates a configurable rental service with its initial effective-dated rate snapshot."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => { setCreateOpen(false); setCreateForm(EMPTY_CREATE); }}>Cancel</Button>
+            <Button loading={createMut.isPending} onClick={handleCreate}>Save Rental Pricing</Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input label="Service Name" required placeholder="Laser Land Leveler" value={createForm.name} onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} />
+            <Select
+              label="Billing Unit"
+              required
+              value={createForm.billingUnit}
+              onChange={(e) => setCreateForm({ ...createForm, billingUnit: e.target.value })}
+              options={['PER_HOUR', 'PER_ACRE', 'PER_DAY'].map((u) => ({ value: u, label: humanizeEnum(u) }))}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input label={`Standard Rate (₹ / ${humanizeEnum(createForm.billingUnit)})`} type="number" step="0.01" required value={createForm.standardRate} onChange={(e) => setCreateForm({ ...createForm, standardRate: e.target.value })} />
+            <Input label="Security Deposit (₹, Optional)" type="number" step="0.01" value={createForm.defaultDepositAmount} onChange={(e) => setCreateForm({ ...createForm, defaultDepositAmount: e.target.value })} />
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Input label="Effective From" type="date" required value={createForm.effectiveFrom} onChange={(e) => setCreateForm({ ...createForm, effectiveFrom: e.target.value })} />
+            <Input label="Setup Buffer (min)" type="number" value={createForm.defaultSetupMinutes} onChange={(e) => setCreateForm({ ...createForm, defaultSetupMinutes: e.target.value })} />
+            <Input label="Productivity (acres/hr)" type="number" step="0.1" value={createForm.productivityPerHour} onChange={(e) => setCreateForm({ ...createForm, productivityPerHour: e.target.value })} />
+          </div>
+          <div className="flex flex-wrap gap-5 text-[13px] text-ink">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" className="accent-[#287A50]" checked={createForm.includesOperator} onChange={(e) => setCreateForm({ ...createForm, includesOperator: e.target.checked })} />
+              Includes Operator
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" className="accent-[#287A50]" checked={createForm.includesFuel} onChange={(e) => setCreateForm({ ...createForm, includesFuel: e.target.checked })} />
+              Includes Diesel
+            </label>
+          </div>
+          <Textarea label="Description (Optional)" rows={2} value={createForm.description} onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })} />
+          <Input label="Notes / Initial Rate Reason" placeholder="Standard season rate" value={createForm.changeReason} onChange={(e) => setCreateForm({ ...createForm, changeReason: e.target.value })} />
+        </div>
+      </Modal>
+
+      {/* Edit Rate Modal */}
       <Modal
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
         title={`Update Rate — ${editing?.name || ''}`}
-        description="Creates a new rental_rate_history snapshot. Confirmed bookings keep their original agreed rate."
+        description="Creates a new pricing history record. Confirmed bookings keep their original agreed rate."
         footer={
           <>
             <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>

@@ -18,7 +18,6 @@ import RentalPricingPage from '../pages/admin/RentalPricingPage.jsx';
 import GroupPricingPage from '../pages/admin/GroupPricingPage.jsx';
 import UsersPage from '../pages/admin/UsersPage.jsx';
 import RolesPage from '../pages/admin/RolesPage.jsx';
-import SettingsPage from '../pages/admin/SettingsPage.jsx';
 import AuditLogsPage from '../pages/admin/AuditLogsPage.jsx';
 
 import FinanceDashboardPage from '../pages/finance/FinanceDashboardPage.jsx';
@@ -44,6 +43,25 @@ import ProfilePage from '../pages/shared/ProfilePage.jsx';
 import OperatorDashboardPage from '../pages/operator/OperatorDashboardPage.jsx';
 import OperatorJobsPage from '../pages/operator/OperatorJobsPage.jsx';
 import OperatorJobDetailPage from '../pages/operator/OperatorJobDetailPage.jsx';
+import OmnichannelDashboardPage from '../pages/booking/OmnichannelDashboardPage.jsx';
+import GroupBulkBookingPage from '../pages/booking/GroupBulkBookingPage.jsx';
+import BookingSchedulerPage from '../pages/booking/BookingSchedulerPage.jsx';
+import FarmerDashboardPage from '../pages/farmer/FarmerDashboardPage.jsx';
+import FarmerFieldsPage from '../pages/farmer/FarmerFieldsPage.jsx';
+import FarmerBookEquipmentPage from '../pages/farmer/FarmerBookEquipmentPage.jsx';
+import FarmerBookingsPage from '../pages/farmer/FarmerBookingsPage.jsx';
+import FarmerWorkVerificationPage from '../pages/farmer/FarmerWorkVerificationPage.jsx';
+import FarmerToolsPage from '../pages/farmer/FarmerToolsPage.jsx';
+import FarmerFinancePage from '../pages/farmer/FarmerFinancePage.jsx';
+import FarmerStrawReaperPage from '../pages/farmer/FarmerStrawReaperPage.jsx';
+import FarmerNotificationsPage from '../pages/farmer/FarmerNotificationsPage.jsx';
+import FleetDashboardPage from '../pages/fleet/FleetDashboardPage.jsx';
+import FleetMachinesPage from '../pages/fleet/FleetMachinesPage.jsx';
+import FleetOperatorsPage from '../pages/fleet/FleetOperatorsPage.jsx';
+import FleetSchedulerPage from '../pages/fleet/FleetSchedulerPage.jsx';
+import FleetCalendarPage from '../pages/fleet/FleetCalendarPage.jsx';
+import FleetDisruptionsPage from '../pages/fleet/FleetDisruptionsPage.jsx';
+import FleetAnalyticsPage from '../pages/fleet/FleetAnalyticsPage.jsx';
 import OperatorJobExecutePage from '../pages/operator/OperatorJobExecutePage.jsx';
 import OperatorJobVerificationPage from '../pages/operator/OperatorJobVerificationPage.jsx';
 import OperatorHistoryPage from '../pages/operator/OperatorHistoryPage.jsx';
@@ -243,14 +261,6 @@ export function AppRoutes() {
         }
       />
       <Route
-        path="/admin/settings"
-        element={
-          <ProtectedShell permissions={['admin:settings:read']}>
-            <SettingsPage />
-          </ProtectedShell>
-        }
-      />
-      <Route
         path="/admin/audit-logs"
         element={
           <ProtectedShell permissions={['admin:audit:read']}>
@@ -260,6 +270,30 @@ export function AppRoutes() {
       />
 
       {/* Finance & Accounting */}
+      <Route
+        path="/booking/dashboard"
+        element={
+          <ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}>
+            <OmnichannelDashboardPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/booking/group-bulk"
+        element={
+          <ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}>
+            <GroupBulkBookingPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/booking/scheduler"
+        element={
+          <ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}>
+            <BookingSchedulerPage />
+          </ProtectedShell>
+        }
+      />
       <Route
         path="/finance/dashboard"
         element={
@@ -545,30 +579,50 @@ export function AppRoutes() {
 
       {/* Rohit — Inventory Manager & Mechanic (All 22 Required Routes) */}
       <Route path="/booking/communications" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'INVENTORY_MANAGER']}><CommunicationInboxPage /></ProtectedShell>} />
-      <Route path="/inventory/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><InventoryDashboardPage /></ProtectedShell>} />
-      <Route path="/equipment" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><EquipmentListPage /></ProtectedShell>} />
-      <Route path="/equipment/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><EquipmentDetailPage /></ProtectedShell>} />
-      <Route path="/equipment-types" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><EquipmentTypesPage /></ProtectedShell>} />
-      <Route path="/equipment-compatibility" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><EquipmentCompatibilityPage /></ProtectedShell>} />
-      <Route path="/tools" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><PortableToolsPage /></ProtectedShell>} />
-      <Route path="/tool-rentals" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><ToolRentalsPage /></ProtectedShell>} />
-      <Route path="/tool-rentals/checkout" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><ToolCheckoutPage /></ProtectedShell>} />
-      <Route path="/tool-rentals/:id/return" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><ToolReturnPage /></ProtectedShell>} />
-      <Route path="/tool-rentals/overdue" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><OverdueToolsPage /></ProtectedShell>} />
-      <Route path="/tool-deposits" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'ACCOUNTANT']}><ToolDepositsPage /></ProtectedShell>} />
-      <Route path="/fuel-logs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><FuelLogsPage /></ProtectedShell>} />
-      <Route path="/maintenance" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MaintenanceSchedulesPage /></ProtectedShell>} />
-      <Route path="/maintenance/history" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MaintenanceHistoryPage /></ProtectedShell>} />
-      <Route path="/breakdowns" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><BreakdownsPage /></ProtectedShell>} />
-      <Route path="/spare-parts" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><SparePartsPage /></ProtectedShell>} />
-      <Route path="/stock-movements" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><StockMovementsPage /></ProtectedShell>} />
-      <Route path="/suppliers" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><SuppliersPage /></ProtectedShell>} />
-      <Route path="/purchase-orders" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER']}><PurchaseOrdersPage /></ProtectedShell>} />
-      <Route path="/seasonal-readiness" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><SeasonalReadinessPage /></ProtectedShell>} />
-      <Route path="/inventory/reports" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><InventoryReportsPage /></ProtectedShell>} />
-      <Route path="/mechanic/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><MechanicDashboardPage /></ProtectedShell>} />
-      <Route path="/mechanic/repairs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><RepairsListPage /></ProtectedShell>} />
-      <Route path="/mechanic/repairs/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC']}><RepairDetailPage /></ProtectedShell>} />
+      <Route path="/inventory/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><InventoryDashboardPage /></ProtectedShell>} />
+      <Route path="/equipment" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><EquipmentListPage /></ProtectedShell>} />
+      <Route path="/equipment/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><EquipmentDetailPage /></ProtectedShell>} />
+      <Route path="/equipment-types" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><EquipmentTypesPage /></ProtectedShell>} />
+      <Route path="/equipment-compatibility" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><EquipmentCompatibilityPage /></ProtectedShell>} />
+      <Route path="/tools" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><PortableToolsPage /></ProtectedShell>} />
+      <Route path="/tool-rentals" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><ToolRentalsPage /></ProtectedShell>} />
+      <Route path="/tool-rentals/checkout" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><ToolCheckoutPage /></ProtectedShell>} />
+      <Route path="/tool-rentals/:id/return" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><ToolReturnPage /></ProtectedShell>} />
+      <Route path="/tool-rentals/overdue" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><OverdueToolsPage /></ProtectedShell>} />
+      <Route path="/tool-deposits" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'ACCOUNTANT']}><ToolDepositsPage /></ProtectedShell>} />
+      <Route path="/fuel-logs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><FuelLogsPage /></ProtectedShell>} />
+      <Route path="/maintenance" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><MaintenanceSchedulesPage /></ProtectedShell>} />
+      <Route path="/maintenance/history" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><MaintenanceHistoryPage /></ProtectedShell>} />
+      <Route path="/breakdowns" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><BreakdownsPage /></ProtectedShell>} />
+      <Route path="/spare-parts" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><SparePartsPage /></ProtectedShell>} />
+      <Route path="/stock-movements" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><StockMovementsPage /></ProtectedShell>} />
+      <Route path="/suppliers" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><SuppliersPage /></ProtectedShell>} />
+      <Route path="/purchase-orders" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER']}><PurchaseOrdersPage /></ProtectedShell>} />
+      <Route path="/seasonal-readiness" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><SeasonalReadinessPage /></ProtectedShell>} />
+      <Route path="/inventory/reports" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><InventoryReportsPage /></ProtectedShell>} />
+      <Route path="/mechanic/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><MechanicDashboardPage /></ProtectedShell>} />
+      <Route path="/mechanic/repairs" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><RepairsListPage /></ProtectedShell>} />
+      <Route path="/mechanic/repairs/:id" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><RepairDetailPage /></ProtectedShell>} />
+
+      {/* Farmer Self-Service Portal (Multi-language Hindi / Gujarati / English) */}
+      <Route path="/farmer/dashboard" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerDashboardPage /></ProtectedShell>} />
+      <Route path="/farmer/fields" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerFieldsPage /></ProtectedShell>} />
+      <Route path="/farmer/book" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerBookEquipmentPage /></ProtectedShell>} />
+      <Route path="/farmer/bookings" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerBookingsPage /></ProtectedShell>} />
+      <Route path="/farmer/verifications" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerWorkVerificationPage /></ProtectedShell>} />
+      <Route path="/farmer/tools" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerToolsPage /></ProtectedShell>} />
+      <Route path="/farmer/finance" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerFinancePage /></ProtectedShell>} />
+      <Route path="/farmer/straw-reaper" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerStrawReaperPage /></ProtectedShell>} />
+      <Route path="/farmer/notifications" element={<ProtectedShell roles={['FARMER', 'SUPER_ADMIN']}><FarmerNotificationsPage /></ProtectedShell>} />
+
+      {/* Fleet Manager — Intelligent Fleet Management & Scheduling */}
+      <Route path="/fleet/dashboard" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetDashboardPage /></ProtectedShell>} />
+      <Route path="/fleet/machines" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetMachinesPage /></ProtectedShell>} />
+      <Route path="/fleet/operators" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetOperatorsPage /></ProtectedShell>} />
+      <Route path="/fleet/scheduler" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetSchedulerPage /></ProtectedShell>} />
+      <Route path="/fleet/calendar" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetCalendarPage /></ProtectedShell>} />
+      <Route path="/fleet/disruptions" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetDisruptionsPage /></ProtectedShell>} />
+      <Route path="/fleet/analytics" element={<ProtectedShell roles={['FLEET_MANAGER', 'BOOKING_MANAGER', 'SUPER_ADMIN']}><FleetAnalyticsPage /></ProtectedShell>} />
 
       <Route path="*" element={<RootRedirect />} />
     </Routes>

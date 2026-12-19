@@ -4,8 +4,8 @@ export const ROLES = Object.freeze({
   BOOKING_MANAGER: 'BOOKING_MANAGER',
   FLEET_MANAGER: 'FLEET_MANAGER',
   OPERATOR: 'OPERATOR',
-  INVENTORY_MANAGER: 'INVENTORY_MANAGER',
   MECHANIC: 'MECHANIC',
+  FARMER: 'FARMER',
 });
 
 export const ALL_ROLE_CODES = Object.values(ROLES);
@@ -25,19 +25,19 @@ export const ROLE_DESCRIPTIONS = Object.freeze({
   },
   FLEET_MANAGER: {
     name: 'Fleet Manager',
-    description: 'Equipment scheduling, multi-resource allocation, travel buffers, and weather rescheduling (Udit module).',
+    description: 'Equipment scheduling, multi-resource allocation, travel buffers, weather rescheduling, inventory, portable tools, security deposits, fuel, maintenance, and spare parts.',
   },
   OPERATOR: {
     name: 'Machine Operator',
     description: 'Assigned field jobs, meter readings, area covered, downtime reporting, and verification (Ritesh module).',
   },
-  INVENTORY_MANAGER: {
-    name: 'Inventory Manager',
-    description: 'Small tool checkout/check-in, security deposits, spare parts stock, and purchase movements (Rohit module).',
-  },
   MECHANIC: {
     name: 'Mechanic',
     description: 'Preventive maintenance, breakdown repairs, inspection sign-off, and spare part consumption (Rohit module).',
+  },
+  FARMER: {
+    name: 'Farmer',
+    description: 'Self-service farmer portal for fields, bookings, queue tracking, work verification, tool rentals, invoices, and Digital Khata.',
   },
 });
 

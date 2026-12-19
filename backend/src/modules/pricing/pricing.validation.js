@@ -15,6 +15,22 @@ const optionalFiniteNonNeg = (label, max = 9999999.99) =>
     z.coerce.number().finite(`${label} must be finite`).min(0, `${label} must be >= 0`).max(max).nullable()
   );
 
+export const createRentalServiceSchema = z.object({
+  code: z.string().trim().min(2).max(60).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  name: z.string().trim().min(2).max(150),
+  description: z.string().trim().max(500).optional().nullable(),
+  billingUnit: z.enum(SERVICE_BILLING_UNITS),
+  standardRate: finitePositive('Standard rate'),
+  defaultDepositAmount: optionalFiniteNonNeg('Security deposit'),
+  includesOperator: z.boolean().optional().default(true),
+  includesFuel: z.boolean().optional().default(false),
+  productivityPerHour: optionalFiniteNonNeg('Productivity per hour', 1000),
+  defaultSetupMinutes: z.coerce.number().int().min(0).max(240).optional().default(15),
+  effectiveFrom: optionalIsoDateString,
+  changeReason: z.string().trim().max(500).optional().nullable(),
+  isActive: z.boolean().optional().default(true),
+});
+
 export const updateRentalServiceRateSchema = z.object({
   standardRate: finitePositive('Standard rate'),
   defaultDepositAmount: optionalFiniteNonNeg('Security deposit'),

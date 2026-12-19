@@ -390,7 +390,7 @@ masterRouter.post(
 masterRouter.get(
   '/rental-services',
   authenticate,
-  authorize(...BM_OR_FM, ROLES.ACCOUNTANT, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC),
+  authorize(...BM_OR_FM, ROLES.ACCOUNTANT, ROLES.MECHANIC),
   asyncHandler(async (_req, res) => {
     const items = await prisma.rentalService.findMany({
       include: { requiredResources: true, groupRates: { where: { isActive: true }, include: { group: true } } },
@@ -440,7 +440,7 @@ masterRouter.put(
 masterRouter.get(
   '/pricing/resolve',
   authenticate,
-  authorize(...BM_OR_FM, ROLES.ACCOUNTANT, ROLES.INVENTORY_MANAGER),
+  authorize(...BM_OR_FM, ROLES.ACCOUNTANT),
   asyncHandler(async (req, res) => {
     const { serviceId, groupId, farmerId, effectiveDate } = req.query;
     if (!serviceId) throw new AppError(422, 'MISSING_SERVICE_ID', 'serviceId query parameter is required.');

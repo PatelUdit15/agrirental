@@ -5,6 +5,84 @@ import { toDecimal, roundQty } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../middleware/audit.js';
 
 // ============================================================
+// CURATED STATES & DISTRICTS (Madhya Pradesh & Gujarat only)
+// ============================================================
+
+export const STATE_DISTRICTS = {
+  'Madhya Pradesh': [
+    'Agar Malwa', 'Alirajpur', 'Anuppur', 'Ashoknagar', 'Balaghat', 'Barwani',
+    'Betul', 'Bhind', 'Bhopal', 'Burhanpur', 'Chhatarpur', 'Chhindwara',
+    'Damoh', 'Datia', 'Dewas', 'Dhar', 'Dindori', 'Guna', 'Gwalior', 'Harda',
+    'Indore', 'Jabalpur', 'Jhabua', 'Katni', 'Khandwa', 'Khargone', 'Mandla',
+    'Mandsaur', 'Morena', 'Narmadapuram', 'Narsinghpur', 'Neemuch', 'Niwari',
+    'Panna', 'Raisen', 'Rajgarh', 'Ratlam', 'Rewa', 'Sagar', 'Satna', 'Sehore',
+    'Seoni', 'Shahdol', 'Shajapur', 'Sheopur', 'Shivpuri', 'Sidhi', 'Singrauli',
+    'Tikamgarh', 'Ujjain', 'Umaria', 'Vidisha',
+  ],
+  Gujarat: [
+    'Ahmedabad', 'Amreli', 'Anand', 'Aravalli', 'Banaskantha', 'Bharuch',
+    'Bhavnagar', 'Botad', 'Chhota Udaipur', 'Dahod', 'Dang', 'Devbhumi Dwarka',
+    'Gandhinagar', 'Gir Somnath', 'Jamnagar', 'Junagadh', 'Kheda', 'Kutch',
+    'Mahisagar', 'Mehsana', 'Morbi', 'Narmada', 'Navsari', 'Panchmahal',
+    'Patan', 'Porbandar', 'Rajkot', 'Sabarkantha', 'Surat', 'Surendranagar',
+    'Tapi', 'Vadodara', 'Valsad',
+  ],
+};
+
+export function getLocationsCatalog() {
+  return {
+    states: Object.keys(STATE_DISTRICTS),
+    districtsByState: STATE_DISTRICTS,
+  };
+}
+
+function threeLetters(str) {
+  const letters = String(str || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  return letters.slice(0, 3).padEnd(3, 'X');
+}
+
+function slugifyCode(prefix, name) {
+  const base = String(name || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32) || 'ITEM';
+  return prefix ? `${prefix}_${base}` : base;
+}
+
+async function generateVillageCode(tx, villageName, districtName) {
+  const prefix = `${threeLetters(villageName)}_${threeLetters(districtName)}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'VLG_CODE:' + prefix}))`;
+  const rows = await tx.$queryRaw`
+    SELECT code FROM "villages" WHERE code LIKE ${prefix + '_%'}
+  `;
+  let maxSerial = 0;
+  const re = new RegExp(`^${prefix}_(\\d+)$`);
+  for (const r of rows) {
+    const m = String(r.code || '').match(re);
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (n > maxSerial) maxSerial = n;
+    }
+  }
+  const nextSerial = String(maxSerial + 1).padStart(3, '0');
+  return `${prefix}_${nextSerial}`;
+}
+
+async function generateUniqueModelCode(delegate, prefix, name) {
+  const base = slugifyCode(prefix, name);
+  const existing = await delegate.findMany({
+    where: { code: { startsWith: base } },
+    select: { code: true },
+  });
+  const used = new Set(existing.map((e) => e.code.toUpperCase()));
+  if (!used.has(base)) return base;
+  let i = 2;
+  while (used.has(`${base}_${i}`)) i += 1;
+  return `${base}_${i}`;
+}
+
+// ============================================================
 // VILLAGES (reuses existing live `villages` + `village_travel_times`)
 // ============================================================
 
@@ -71,21 +149,26 @@ async function upsertBaseTravelTime(tx, villageId, distanceKm, travelMinutes) {
 }
 
 export async function createVillage({ data, req }) {
-  const code = data.code.toUpperCase();
+  const validDistricts = STATE_DISTRICTS[data.state];
+  if (!validDistricts) {
+    throw Errors.badRequest('State must be Madhya Pradesh or Gujarat', 'INVALID_STATE');
+  }
+  const matchedDistrict = validDistricts.find((d) => d.toLowerCase() === data.district.toLowerCase()) || data.district;
   const id = crypto.randomUUID();
   const created = await prisma.$transaction(async (tx) => {
+    const code = data.code ? data.code.toUpperCase() : await generateVillageCode(tx, data.name, matchedDistrict);
     const dup = await tx.$queryRaw`
-      SELECT id FROM "villages" WHERE UPPER(code) = ${code} OR (LOWER(name) = LOWER(${data.name}) AND LOWER(district) = LOWER(${data.district})) LIMIT 1
+      SELECT id FROM "villages" WHERE UPPER(code) = ${code} OR (LOWER(name) = LOWER(${data.name}) AND LOWER(district) = LOWER(${matchedDistrict})) LIMIT 1
     `;
     if (dup.length > 0) {
       throw Errors.conflict('A village with the same code or name/district already exists.', 'DUPLICATE_VILLAGE');
     }
     const rows = await tx.$queryRaw`
       INSERT INTO "villages" (id, code, name, district, tehsil, state, pincode, is_active, created_at, updated_at)
-      VALUES (${id}::uuid, ${code}, ${data.name}, ${data.district}, ${data.tehsil || null}, ${data.state}, ${data.pincode || null}, ${Boolean(data.isActive)}, NOW(), NOW())
+      VALUES (${id}::uuid, ${code}, ${data.name}, ${matchedDistrict}, ${data.tehsil || null}, ${data.state}, ${data.pincode || null}, ${Boolean(data.isActive)}, NOW(), NOW())
       RETURNING id, code, name, district, tehsil, state, pincode, is_active AS "isActive", created_at AS "createdAt", updated_at AS "updatedAt"
     `;
-    if (data.distanceKm !== null && data.distanceKm !== undefined || data.travelMinutes !== null && data.travelMinutes !== undefined) {
+    if ((data.distanceKm !== null && data.distanceKm !== undefined) || (data.travelMinutes !== null && data.travelMinutes !== undefined)) {
       await upsertBaseTravelTime(tx, id, data.distanceKm, data.travelMinutes);
     }
     await recordAuditLog({
@@ -94,7 +177,7 @@ export async function createVillage({ data, req }) {
       action: 'VILLAGE_CREATED',
       entityType: 'Village',
       entityId: id,
-      afterData: { code, name: data.name, district: data.district, distanceKm: data.distanceKm ?? null },
+      afterData: { code, name: data.name, district: matchedDistrict, state: data.state, distanceKm: data.distanceKm ?? null },
       tx,
     });
     return { ...rows[0], distanceKm: data.distanceKm ?? null, travelMinutes: data.travelMinutes ?? null, farmerCount: 0 };
@@ -275,10 +358,10 @@ export async function listSeasons() {
 }
 
 export async function createSeason({ data, req }) {
-  const code = data.code.toUpperCase();
-  const existing = await prisma.season.findUnique({ where: { code } });
-  if (existing) throw Errors.conflict(`Season code "${code}" already exists`, 'DUPLICATE_SEASON');
   return prisma.$transaction(async (tx) => {
+    const code = data.code ? data.code.toUpperCase() : await generateUniqueModelCode(tx.season, '', data.name);
+    const existing = await tx.season.findUnique({ where: { code } });
+    if (existing) throw Errors.conflict(`Season code "${code}" already exists`, 'DUPLICATE_SEASON');
     const created = await tx.season.create({
       data: {
         code,
@@ -350,15 +433,13 @@ export async function listCrops(query = {}) {
 }
 
 export async function createCrop({ data, req }) {
-  const code = data.code.toUpperCase();
-  const [dup, season] = await Promise.all([
-    prisma.crop.findUnique({ where: { code } }),
-    prisma.season.findUnique({ where: { id: data.seasonId } }),
-  ]);
-  if (dup) throw Errors.conflict(`Crop code "${code}" already exists`, 'DUPLICATE_CROP');
+  const season = await prisma.season.findUnique({ where: { id: data.seasonId } });
   if (!season) throw Errors.notFound('Selected farming season not found');
 
   return prisma.$transaction(async (tx) => {
+    const code = data.code ? data.code.toUpperCase() : await generateUniqueModelCode(tx.crop, '', data.name);
+    const dup = await tx.crop.findUnique({ where: { code } });
+    if (dup) throw Errors.conflict(`Crop code "${code}" already exists`, 'DUPLICATE_CROP');
     const created = await tx.crop.create({
       data: { code, name: data.name, seasonId: data.seasonId, notes: data.notes || null, isActive: data.isActive ?? true },
       include: { season: { select: { id: true, code: true, name: true } } },
@@ -421,10 +502,10 @@ export async function listEquipmentCategories() {
 }
 
 export async function createEquipmentCategory({ data, req }) {
-  const code = data.code.toUpperCase();
-  const dup = await prisma.equipmentType.findUnique({ where: { code } });
-  if (dup) throw Errors.conflict(`Equipment category code "${code}" already exists`, 'DUPLICATE_EQUIPMENT_CATEGORY');
   return prisma.$transaction(async (tx) => {
+    const code = data.code ? data.code.toUpperCase() : await generateUniqueModelCode(tx.equipmentType, 'ET', data.name);
+    const dup = await tx.equipmentType.findUnique({ where: { code } });
+    if (dup) throw Errors.conflict(`Equipment category code "${code}" already exists`, 'DUPLICATE_EQUIPMENT_CATEGORY');
     const created = await tx.equipmentType.create({
       data: {
         code,

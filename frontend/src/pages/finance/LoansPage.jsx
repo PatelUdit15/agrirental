@@ -18,6 +18,19 @@ import {
 } from '../../components/shared/index.js';
 import { extractErrorMessage, formatDateIST, formatINR, formatINRPrecise, safeIsoFromDateInput, todayIstIso } from '../../utils/format.js';
 
+function addMonthsToDateStr(dateStr, months) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
+  const m = Number.parseInt(months, 10);
+  if (!Number.isFinite(m) || m <= 0) return '';
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const targetMonthIndex = mo - 1 + m;
+  const targetYear = y + Math.floor(targetMonthIndex / 12);
+  const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
 const getInitialLoanForm = () => ({
   lenderName: '',
   accountRef: '',
@@ -150,7 +163,18 @@ export default function LoansPage() {
         open={Boolean(selectedLoan)}
         onClose={() => setSelectedLoan(null)}
         title={selectedLoan ? `${selectedLoan.loanNumber} — ${selectedLoan.equipmentNameSnapshot}` : 'EMI Schedule'}
-        subtitle={selectedLoan ? `${selectedLoan.lenderName} · ${Number(selectedLoan.annualInterestRate)}% p.a. · ${selectedLoan.tenureMonths} months` : ''}
+        subtitle={
+          selectedLoan
+            ? `${selectedLoan.lenderName} · ${Number(selectedLoan.annualInterestRate)}% p.a. · ${selectedLoan.tenureMonths} months · Ends ${formatDateIST(
+                selectedLoan.installments?.length
+                  ? selectedLoan.installments[selectedLoan.installments.length - 1].dueDate
+                  : addMonthsToDateStr(
+                      String(selectedLoan.startDate || '').slice(0, 10),
+                      selectedLoan.tenureMonths
+                    )
+              )}`
+            : ''
+        }
         widthClass="max-w-4xl"
       >
         {selectedLoan && (
@@ -245,8 +269,15 @@ export default function LoansPage() {
           <Input label="Equipment Name" required placeholder="John Deere Tractor" value={form.equipmentNameSnapshot} onChange={(e) => setForm({ ...form, equipmentNameSnapshot: e.target.value })} />
           <Input label="Principal Amount (₹)" type="number" required value={form.principalAmount} onChange={(e) => setForm({ ...form, principalAmount: e.target.value })} />
           <Input label="Annual Interest Rate (%)" type="number" step="0.1" required value={form.annualInterestRate} onChange={(e) => setForm({ ...form, annualInterestRate: e.target.value })} />
-          <Input label="Tenure (Months)" type="number" required value={form.tenureMonths} onChange={(e) => setForm({ ...form, tenureMonths: e.target.value })} />
+          <Input label="Tenure (Months)" type="number" min="1" required value={form.tenureMonths} onChange={(e) => setForm({ ...form, tenureMonths: e.target.value })} />
           <Input label="Start Date" type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
+          <Input
+            label="End Date (Auto-calculated)"
+            type="date"
+            disabled
+            value={addMonthsToDateStr(form.startDate, form.tenureMonths)}
+            helperText="Automatically calculated from Start Date + Tenure (Months)"
+          />
           <Input label="First EMI Due Date" type="date" required value={form.firstDueDate} onChange={(e) => setForm({ ...form, firstDueDate: e.target.value })} />
         </div>
       </Modal>

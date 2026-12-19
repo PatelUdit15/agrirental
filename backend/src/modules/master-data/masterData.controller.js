@@ -2,6 +2,10 @@ import { sendSuccess } from '../../shared/apiResponse.js';
 import { asyncHandler } from '../../shared/codeGen.js';
 import * as svc from './masterData.service.js';
 
+export const getLocations = asyncHandler(async (_req, res) => {
+  return sendSuccess(res, svc.getLocationsCatalog(), 'States and districts loaded');
+});
+
 export const getVillages = asyncHandler(async (req, res) => {
   const items = await svc.listVillages(req.query);
   return sendSuccess(res, { items }, 'Villages loaded');

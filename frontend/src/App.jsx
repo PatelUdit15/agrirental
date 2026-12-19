@@ -3,6 +3,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ToastProvider } from './context/ToastContext.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
+import { LanguageProvider } from './context/LanguageContext.jsx';
 import { AppRoutes } from './routes/AppRoutes.jsx';
 
 class AppErrorBoundary extends React.Component {
@@ -62,9 +63,11 @@ export default function App() {
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <ToastProvider>
           <AuthProvider>
-            <AppErrorBoundary>
-              <AppRoutes />
-            </AppErrorBoundary>
+            <LanguageProvider>
+              <AppErrorBoundary>
+                <AppRoutes />
+              </AppErrorBoundary>
+            </LanguageProvider>
           </AuthProvider>
         </ToastProvider>
       </BrowserRouter>

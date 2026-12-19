@@ -17,8 +17,8 @@ enum RoleCode {
   BOOKING_MANAGER
   FLEET_MANAGER
   OPERATOR
-  INVENTORY_MANAGER
   MECHANIC
+  FARMER
 }
 
 model Role {
@@ -67,6 +67,8 @@ model User {
   passwordHash       String
   isActive           Boolean        @default(true)
   mustChangePassword Boolean        @default(false)
+  farmerId           String?        @map("farmer_id") @db.Uuid
+  preferredLanguage  String?        @default("hi") @map("preferred_language") @db.VarChar(5)
   lastLoginAt        DateTime?
   roleId             String         @db.Uuid
   role               Role           @relation(fields: [roleId], references: [id])
@@ -77,6 +79,7 @@ model User {
 
   @@index([roleId])
   @@index([isActive])
+  @@index([farmerId])
   @@map("users")
 }
 
@@ -895,6 +898,53 @@ model RentalRateHistory {
   @@index([serviceId, effectiveFrom])
   @@index([serviceCode])
   @@map("rental_rate_history")
+}
+
+model CommunicationEvent {
+  id              String    @id @default(uuid()) @db.Uuid
+  provider        String    @default("SANDBOX") @db.VarChar(60)
+  channel         String    @db.VarChar(40)
+  externalEventId String    @map("external_event_id") @db.VarChar(160)
+  idempotencyKey  String    @unique @map("idempotency_key") @db.VarChar(160)
+  eventType       String    @map("event_type") @db.VarChar(60)
+  phone           String?   @db.VarChar(30)
+  payload         Json      @default("{}")
+  status          String    @default("RECEIVED") @db.VarChar(30)
+  retryCount      Int       @default(0) @map("retry_count")
+  errorMessage    String?   @map("error_message")
+  isSimulated     Boolean   @default(true) @map("is_simulated")
+  inquiryId       String?   @map("inquiry_id") @db.Uuid
+  callbackTaskId  String?   @map("callback_task_id") @db.Uuid
+  processedAt     DateTime? @map("processed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@unique([provider, externalEventId])
+  @@index([status])
+  @@index([phone])
+  @@map("communication_events")
+}
+
+model VoiceTranscription {
+  id                String   @id @default(uuid()) @db.Uuid
+  inquiryId         String?  @map("inquiry_id") @db.Uuid
+  provider          String   @default("RULE_ENGINE") @db.VarChar(40)
+  audioUrl          String?  @map("audio_url") @db.VarChar(500)
+  audioMimeType     String?  @map("audio_mime_type") @db.VarChar(80)
+  transcript        String
+  detectedLanguage  String   @default("hi-IN") @map("detected_language") @db.VarChar(30)
+  confidenceScore   Decimal  @default(0.0) @map("confidence_score") @db.Decimal(5, 4)
+  extractedJson     Json     @default("{}") @map("extracted_json")
+  missingFields     Json     @default("[]") @map("missing_fields")
+  needsManualReview Boolean  @default(true) @map("needs_manual_review")
+  status            String   @default("PROCESSED") @db.VarChar(30)
+  errorMessage      String?  @map("error_message")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([inquiryId])
+  @@index([needsManualReview])
+  @@map("voice_transcriptions")
 }
 
 // ============================================================

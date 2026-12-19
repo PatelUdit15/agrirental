@@ -157,7 +157,7 @@ bookingFleetRouter.get(
 bookingFleetRouter.get(
   '/equipment',
   authenticate,
-  authorize(...BM_OR_FM, ROLES.MECHANIC, ROLES.INVENTORY_MANAGER),
+  authorize(...BM_OR_FM, ROLES.MECHANIC),
   asyncHandler(async (req, res) => {
     const items = await fleetAdapter.listEquipment({
       resourceKind: req.query.resourceKind ? String(req.query.resourceKind) : undefined,
