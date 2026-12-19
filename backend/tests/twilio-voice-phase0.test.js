@@ -32,7 +32,6 @@ test('1. Enforces official Twilio SDK signature validation on /voice and /voice/
   process.env.PUBLIC_BASE_URL = TEST_BASE;
 
   try {
-    // Missing auth token fails closed (503)
     delete process.env.TWILIO_AUTH_TOKEN;
     const noTokenRes = await fetch(`${rootUrl}/api/webhooks/twilio/voice`, {
       method: 'POST',
@@ -43,7 +42,6 @@ test('1. Enforces official Twilio SDK signature validation on /voice and /voice/
 
     process.env.TWILIO_AUTH_TOKEN = TEST_TOKEN;
 
-    // Missing header -> 403
     const missingSig = await fetch(`${rootUrl}/api/webhooks/twilio/voice`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -51,7 +49,6 @@ test('1. Enforces official Twilio SDK signature validation on /voice and /voice/
     });
     assert.equal(missingSig.status, 403);
 
-    // Invalid signature -> 403 on gather
     const badGatherSig = await fetch(`${rootUrl}/api/webhooks/twilio/voice/gather`, {
       method: 'POST',
       headers: {
@@ -183,5 +180,21 @@ test('3. POST /api/webhooks/twilio/voice/gather handles Digits 1-4, empty timeou
     else process.env.TWILIO_AUTH_TOKEN = prevToken;
     if (prevBase === undefined) delete process.env.PUBLIC_BASE_URL;
     else process.env.PUBLIC_BASE_URL = prevBase;
+  }
+});
+
+test('4. GET and POST /api/webhooks/twilio/voice-test return static 200 text/xml without signature', async () => {
+  const expectedXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say>Welcome to KrishiSetu. Your custom voice integration is working.</Say>
+  <Hangup/>
+</Response>`;
+
+  for (const method of ['GET', 'POST']) {
+    const res = await fetch(`${rootUrl}/api/webhooks/twilio/voice-test`, { method });
+    const body = await res.text();
+    assert.equal(res.status, 200, `${method} expected 200, got ${res.status}`);
+    assert.ok(res.headers.get('content-type')?.includes('text/xml'), `${method} expected text/xml`);
+    assert.equal(body, expectedXml);
   }
 });

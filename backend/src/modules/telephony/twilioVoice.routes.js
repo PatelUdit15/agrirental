@@ -18,6 +18,22 @@ const voiceLimiter = rateLimit({
 
 twilioVoiceRouter.use(voiceLimiter);
 
+const STATIC_DIAGNOSTIC_TWIML = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say>Welcome to KrishiSetu. Your custom voice integration is working.</Say>
+  <Hangup/>
+</Response>`;
+
+// Public harmless static diagnostic endpoint (unsigned allowed ONLY here)
+// GET /api/webhooks/twilio/voice-test
+// POST /api/webhooks/twilio/voice-test
+function handleVoiceDiagnosticTest(_req, res) {
+  return res.status(200).type('text/xml; charset=utf-8').send(STATIC_DIAGNOSTIC_TWIML);
+}
+
+twilioVoiceRouter.get('/voice-test', handleVoiceDiagnosticTest);
+twilioVoiceRouter.post('/voice-test', handleVoiceDiagnosticTest);
+
 // POST /api/webhooks/twilio/voice
 twilioVoiceRouter.post('/voice', verifyTwilioVoiceSignature, (req, res) => {
   const publicBaseUrl = getPublicBaseUrl(req);
