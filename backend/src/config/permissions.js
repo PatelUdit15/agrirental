@@ -36,6 +36,11 @@ export const PERMISSIONS = [
   { code: 'notifications:read', module: 'notifications', description: 'View notification history and templates' },
   { code: 'notifications:send', module: 'notifications', description: 'Trigger notifications via shared adapters' },
   { code: 'notifications:templates:write', module: 'notifications', description: 'Create or update notification templates' },
+
+  // Operator Portal (Ritesh)
+  { code: 'operator:jobs:read', module: 'operator', description: 'View assigned field jobs, job history, and operator profile' },
+  { code: 'operator:jobs:execute', module: 'operator', description: 'Execute assigned field jobs, record measurements, downtime, photos, verification, fuel, and breakdowns' },
+  { code: 'operator:jobs:review', module: 'operator', description: 'Approve downtime, meter corrections, and resolve disputed field measurements' },
 ];
 
 export const ALL_PERMISSION_CODES = PERMISSIONS.map((p) => p.code);
@@ -73,9 +78,13 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'reports:read',
     'notifications:read',
     'notifications:send',
+    'operator:jobs:read',
+    'operator:jobs:review',
   ],
   [ROLES.OPERATOR]: [
     'notifications:read',
+    'operator:jobs:read',
+    'operator:jobs:execute',
   ],
   [ROLES.INVENTORY_MANAGER]: [
     'finance:expenses:read',

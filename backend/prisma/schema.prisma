@@ -734,3 +734,403 @@ model SubsidyClaim {
   @@index([equipmentId])
   @@map("subsidy_claims")
 }
+
+// ============================================================
+// MACHINE OPERATOR & FIELD OPERATIONS (RITESH)
+// ============================================================
+
+enum JobStatus {
+  ASSIGNED
+  DISPATCHED
+  ARRIVED
+  IN_PROGRESS
+  PAUSED
+  INTERRUPTED
+  PENDING_VERIFICATION
+  COMPLETED
+  CANCELLED
+}
+
+enum JobResourceRole {
+  PRIMARY_MACHINE
+  ATTACHMENT
+  OPERATOR
+}
+
+enum SegmentStatus {
+  ACTIVE
+  PAUSED
+  INTERRUPTED
+  COMPLETED
+}
+
+enum DowntimeReason {
+  STUCK_IN_SOIL
+  EQUIPMENT_BREAKDOWN
+  RAIN
+  FARMER_DELAY
+  FUEL_REFILL
+  OPERATOR_BREAK
+  FIELD_ACCESS_ISSUE
+  OTHER
+}
+
+enum DowntimeTreatment {
+  NON_BILLABLE
+  BILLABLE
+  PARTIAL
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum JobPhotoCategory {
+  FIELD_COMPLETION
+  METER_START
+  METER_END
+  DOWNTIME_PROOF
+  BREAKDOWN_PROOF
+  ARRIVAL_SITE
+  OTHER
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  DISPUTED
+  MANAGER_REVIEW_REQUIRED
+}
+
+enum VerificationMethod {
+  ONSCREEN_CONFIRMATION
+  ONSCREEN_SIGNATURE
+  FARMER_OTP_SIMULATED
+  MANAGER_OVERRIDE
+}
+
+enum MeterCorrectionStatus {
+  RECORDED
+  CORRECTION_REQUESTED
+  APPROVED
+  REJECTED
+}
+
+model Job {
+  id                     String                 @id @default(uuid()) @db.Uuid
+  jobNumber              String                 @unique
+  bookingId              String
+  bookingRef             String
+  farmerId               String
+  farmerNameSnapshot     String
+  farmerPhoneSnapshot    String?
+  villageId              String?
+  villageNameSnapshot    String
+  fieldId                String
+  fieldNameSnapshot      String
+  cropType               String
+  rentalServiceId        String
+  rentalServiceCode      String
+  rentalServiceName      String
+  billingUnit            BillingUnit
+  appliedRateSnapshot    Decimal                @db.Decimal(14, 2)
+  registeredAreaOriginal String?
+  registeredAreaAcres    Decimal?               @db.Decimal(12, 3)
+  estimatedAcres         Decimal                @db.Decimal(12, 3)
+  operatorId             String
+  operatorUserId         String?                @db.Uuid
+  operatorCodeSnapshot   String?
+  operatorNameSnapshot   String
+  fieldAccessNotes       String?
+  status                 JobStatus              @default(ASSIGNED)
+  scheduledStartAt       DateTime
+  scheduledEndAt         DateTime
+  dispatchedAt           DateTime?
+  arrivedAt              DateTime?
+  arrivalNotes           String?
+  arrivalLatitude        Decimal?               @db.Decimal(10, 7)
+  arrivalLongitude       Decimal?               @db.Decimal(10, 7)
+  locationConsentGiven   Boolean                @default(false)
+  startedAt              DateTime?
+  pausedAt               DateTime?
+  interruptedAt          DateTime?
+  interruptionReason     String?
+  remainingWorkNotes     String?
+  completedAt            DateTime?
+  cancelledAt            DateTime?
+  cancellationReason     String?
+  isSeededAssignment     Boolean                @default(false)
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+  resources              JobResource[]
+  segments               JobExecutionSegment[]
+  logs                   JobLog[]
+  meterReadings          JobMeterReading[]
+  areaMeasurements       JobAreaMeasurement[]
+  downtimes              JobDowntime[]
+  photos                 JobPhoto[]
+  verification           JobVerification?
+  approvedWorkHours      ApprovedWorkHours[]
+  completionEvent        JobCompletionEvent?
+
+  @@index([operatorUserId])
+  @@index([operatorId])
+  @@index([bookingId])
+  @@index([status])
+  @@index([scheduledStartAt])
+  @@index([updatedAt])
+  @@map("jobs")
+}
+
+model JobResource {
+  id                    String          @id @default(uuid()) @db.Uuid
+  jobId                 String          @db.Uuid
+  job                   Job             @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  resourceRole          JobResourceRole
+  equipmentId           String?
+  equipmentCodeSnapshot String?
+  equipmentNameSnapshot String?
+  operatorId            String?
+  operatorUserId        String?         @db.Uuid
+  operatorNameSnapshot  String?
+  isPrimary             Boolean         @default(false)
+  assignedAt            DateTime        @default(now())
+  releasedAt            DateTime?
+
+  @@index([jobId])
+  @@index([equipmentId])
+  @@index([operatorUserId])
+  @@map("job_resources")
+}
+
+model JobExecutionSegment {
+  id                    String        @id @default(uuid()) @db.Uuid
+  jobId                 String        @db.Uuid
+  job                   Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  segmentNumber         Int
+  operatorId            String
+  operatorUserId        String?       @db.Uuid
+  operatorNameSnapshot  String
+  primaryEquipmentId    String?
+  primaryEquipmentCode  String?
+  attachmentEquipmentId String?
+  status                SegmentStatus @default(ACTIVE)
+  startedAt             DateTime      @default(now())
+  endedAt               DateTime?
+  completedAcres        Decimal       @default(0) @db.Decimal(12, 3)
+  engineHours           Decimal       @default(0) @db.Decimal(12, 3)
+  payableHours          Decimal       @default(0) @db.Decimal(12, 3)
+  interruptionReason    String?
+  notes                 String?
+
+  @@unique([jobId, segmentNumber])
+  @@index([operatorUserId])
+  @@map("job_execution_segments")
+}
+
+model JobLog {
+  id         String     @id @default(uuid()) @db.Uuid
+  jobId      String     @db.Uuid
+  job        Job        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  fromStatus JobStatus?
+  toStatus   JobStatus
+  actorId    String?    @db.Uuid
+  actorName  String?
+  actorRole  String?
+  notes      String?
+  metadata   Json?
+  createdAt  DateTime   @default(now())
+
+  @@index([jobId, createdAt])
+  @@map("job_logs")
+}
+
+model JobMeterReading {
+  id                          String                @id @default(uuid()) @db.Uuid
+  jobId                       String                @db.Uuid
+  job                         Job                   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  segmentId                   String?               @db.Uuid
+  equipmentId                 String
+  equipmentCodeSnapshot       String?
+  equipmentNameSnapshot       String?
+  operatorId                  String
+  operatorUserId              String?               @db.Uuid
+  startReading                Decimal               @db.Decimal(12, 3)
+  endReading                  Decimal?              @db.Decimal(12, 3)
+  engineUsageHours            Decimal?              @db.Decimal(12, 3)
+  startRecordedAt             DateTime              @default(now())
+  endRecordedAt               DateTime?
+  startPhotoUrl               String?
+  endPhotoUrl                 String?
+  rohitAuthoritativeReading   Decimal?              @db.Decimal(12, 3)
+  rohitComparisonNote         String?
+  correctionStatus            MeterCorrectionStatus @default(RECORDED)
+  proposedCorrectedStart      Decimal?              @db.Decimal(12, 3)
+  proposedCorrectedEnd        Decimal?              @db.Decimal(12, 3)
+  correctionReason            String?
+  correctionRequestedById     String?               @db.Uuid
+  correctionReviewedById      String?               @db.Uuid
+  correctionReviewedAt        DateTime?
+  correctionReviewNotes       String?
+  createdAt                   DateTime              @default(now())
+  updatedAt                   DateTime              @updatedAt
+
+  @@index([jobId])
+  @@index([equipmentId])
+  @@map("job_meter_readings")
+}
+
+model JobAreaMeasurement {
+  id                     String         @id @default(uuid()) @db.Uuid
+  jobId                  String         @db.Uuid
+  job                    Job            @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  segmentId              String?        @db.Uuid
+  registeredAreaOriginal String?
+  registeredAreaAcres    Decimal?       @db.Decimal(12, 3)
+  estimatedBookingAcres  Decimal        @db.Decimal(12, 3)
+  actualAreaAcres        Decimal        @db.Decimal(12, 3)
+  discrepancyPercent     Decimal        @default(0) @db.Decimal(7, 2)
+  requiresReview         Boolean        @default(false)
+  discrepancyReason      String?
+  reviewStatus           ApprovalStatus @default(APPROVED)
+  reviewedById           String?        @db.Uuid
+  reviewedAt             DateTime?
+  reviewNotes            String?
+  recordedById           String?        @db.Uuid
+  recordedAt             DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+
+  @@index([jobId])
+  @@index([requiresReview])
+  @@map("job_area_measurements")
+}
+
+model JobDowntime {
+  id                String            @id @default(uuid()) @db.Uuid
+  jobId             String            @db.Uuid
+  job               Job               @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  segmentId         String?           @db.Uuid
+  startTime         DateTime
+  endTime           DateTime?
+  durationHours     Decimal           @default(0) @db.Decimal(12, 3)
+  reason            DowntimeReason
+  notes             String?
+  photoUrl          String?
+  proposedTreatment DowntimeTreatment @default(NON_BILLABLE)
+  engineRunning     Boolean           @default(false)
+  approvalStatus    ApprovalStatus    @default(PENDING)
+  approvedById      String?           @db.Uuid
+  approvedAt        DateTime?
+  approvalNotes     String?
+  recordedById      String?           @db.Uuid
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([jobId, startTime, endTime])
+  @@index([approvalStatus])
+  @@map("job_downtimes")
+}
+
+model JobPhoto {
+  id           String           @id @default(uuid()) @db.Uuid
+  jobId        String           @db.Uuid
+  job          Job              @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  category     JobPhotoCategory @default(FIELD_COMPLETION)
+  fileUrl      String
+  fileName     String
+  mimeType     String?
+  sizeBytes    Int?
+  caption      String?
+  uploadedById String?          @db.Uuid
+  uploadedAt   DateTime         @default(now())
+
+  @@index([jobId, category])
+  @@map("job_photos")
+}
+
+model JobVerification {
+  id                     String              @id @default(uuid()) @db.Uuid
+  jobId                  String              @unique @db.Uuid
+  job                    Job                 @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  status                 VerificationStatus  @default(PENDING)
+  verificationMethod     VerificationMethod?
+  farmerNameSnapshot     String
+  actualAreaAcres        Decimal             @db.Decimal(12, 3)
+  approvedBillableHours  Decimal             @db.Decimal(12, 3)
+  approvedDowntimeHours  Decimal             @db.Decimal(12, 3)
+  appliedRateSnapshot    Decimal             @db.Decimal(14, 2)
+  expectedChargeAmount   Decimal             @db.Decimal(14, 2)
+  farmerSignatureData    String?
+  verificationCode       String?
+  verificationNotes      String?
+  disputeReason          String?
+  disputedAt             DateTime?
+  verifiedAt             DateTime?
+  verifiedByOperatorId   String?             @db.Uuid
+  correctedByManagerId   String?             @db.Uuid
+  correctedAt            DateTime?
+  correctionNotes        String?
+  approvalHistory        Json?
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+
+  @@index([status])
+  @@map("job_verifications")
+}
+
+model ApprovedWorkHours {
+  id                             String         @id @default(uuid()) @db.Uuid
+  jobId                          String         @db.Uuid
+  job                            Job            @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  segmentId                      String?        @db.Uuid
+  operatorId                     String
+  operatorUserId                 String?        @db.Uuid
+  operatorNameSnapshot           String
+  engineHours                    Decimal        @default(0) @db.Decimal(12, 3)
+  elapsedWorkingHours            Decimal        @default(0) @db.Decimal(12, 3)
+  totalDowntimeHours             Decimal        @default(0) @db.Decimal(12, 3)
+  approvedNonBillableDowntimeHrs Decimal        @default(0) @db.Decimal(12, 3)
+  approvedBillableHours          Decimal        @default(0) @db.Decimal(12, 3)
+  approvedPayableHours           Decimal        @default(0) @db.Decimal(12, 3)
+  expectedChargeAmount           Decimal        @default(0) @db.Decimal(14, 2)
+  approvalStatus                 ApprovalStatus @default(PENDING)
+  approvedById                   String?        @db.Uuid
+  approvedAt                     DateTime?
+  calculationNotes               String?
+  createdAt                      DateTime       @default(now())
+  updatedAt                      DateTime       @updatedAt
+
+  @@unique([jobId, operatorId, segmentId])
+  @@index([operatorId])
+  @@index([operatorUserId])
+  @@map("approved_work_hours")
+}
+
+model JobCompletionEvent {
+  id                     String             @id @default(uuid()) @db.Uuid
+  eventId                String             @unique
+  jobId                  String             @unique @db.Uuid
+  job                    Job                @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  bookingId              String
+  farmerId               String
+  fieldId                String
+  rentalServiceId        String
+  equipmentIds           Json
+  operatorId             String
+  actualAreaAcres        Decimal            @db.Decimal(12, 3)
+  approvedBillableHours  Decimal            @db.Decimal(12, 3)
+  approvedPayableHours   Decimal            @db.Decimal(12, 3)
+  equipmentMeterReadings Json
+  appliedRateSnapshot    Decimal            @db.Decimal(14, 2)
+  billingUnit            BillingUnit
+  verificationStatus     VerificationStatus
+  completedAt            DateTime
+  payload                Json
+  createdAt              DateTime           @default(now())
+
+  @@index([bookingId])
+  @@index([operatorId])
+  @@map("job_completion_events")
+}

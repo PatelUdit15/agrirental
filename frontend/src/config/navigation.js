@@ -15,6 +15,10 @@ import {
   BadgePercent,
   BarChart3,
   Bell,
+  Tractor,
+  ClipboardList,
+  History,
+  UserCheck,
 } from 'lucide-react';
 
 /**
@@ -117,6 +121,35 @@ export const NAV_GROUPS = [
     ],
   },
   {
+    label: 'Operator Portal',
+    items: [
+      {
+        label: 'Operator Dashboard',
+        to: '/operator/dashboard',
+        icon: Tractor,
+        permissions: ['operator:jobs:read'],
+      },
+      {
+        label: 'My Assigned Jobs',
+        to: '/operator/jobs',
+        icon: ClipboardList,
+        permissions: ['operator:jobs:read'],
+      },
+      {
+        label: 'Job History',
+        to: '/operator/history',
+        icon: History,
+        permissions: ['operator:jobs:read'],
+      },
+      {
+        label: 'My Profile',
+        to: '/operator/profile',
+        icon: UserCheck,
+        permissions: ['operator:jobs:read'],
+      },
+    ],
+  },
+  {
     label: 'Insights & Comms',
     items: [
       {
@@ -147,5 +180,6 @@ export function getDefaultHomeForUser(user) {
   if (!user) return '/login';
   if (user.role === 'SUPER_ADMIN') return '/admin/dashboard';
   if (user.role === 'ACCOUNTANT') return '/finance/dashboard';
+  if (user.role === 'OPERATOR') return '/operator/dashboard';
   return '/notifications';
 }

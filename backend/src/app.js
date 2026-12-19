@@ -20,6 +20,7 @@ import loansRoutes from './modules/finance/loans/loans.routes.js';
 import subsidiesRoutes from './modules/finance/subsidies/subsidies.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
+import operatorRoutes from './modules/operator/operator.routes.js';
 
 export function createApp() {
   const app = express();
@@ -79,6 +80,9 @@ export function createApp() {
   app.use('/api/v1/finance/payroll', payrollRoutes);
   app.use('/api/v1/finance/loans', loansRoutes);
   app.use('/api/v1/finance/subsidies', subsidiesRoutes);
+
+  // Operator portal routes (Ritesh scope)
+  app.use('/api/v1/operator', operatorRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

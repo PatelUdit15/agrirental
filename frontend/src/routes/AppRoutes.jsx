@@ -26,6 +26,18 @@ import SubsidiesPage from '../pages/finance/SubsidiesPage.jsx';
 import ReportsPage from '../pages/reports/ReportsPage.jsx';
 import NotificationsPage from '../pages/notifications/NotificationsPage.jsx';
 
+import OperatorDashboardPage from '../pages/operator/OperatorDashboardPage.jsx';
+import OperatorJobsPage from '../pages/operator/OperatorJobsPage.jsx';
+import OperatorJobDetailPage from '../pages/operator/OperatorJobDetailPage.jsx';
+import OperatorJobExecutePage from '../pages/operator/OperatorJobExecutePage.jsx';
+import OperatorJobMeasurementsPage from '../pages/operator/OperatorJobMeasurementsPage.jsx';
+import OperatorJobDowntimePage from '../pages/operator/OperatorJobDowntimePage.jsx';
+import OperatorJobVerificationPage from '../pages/operator/OperatorJobVerificationPage.jsx';
+import OperatorJobFuelPage from '../pages/operator/OperatorJobFuelPage.jsx';
+import OperatorJobBreakdownPage from '../pages/operator/OperatorJobBreakdownPage.jsx';
+import OperatorHistoryPage from '../pages/operator/OperatorHistoryPage.jsx';
+import OperatorProfilePage from '../pages/operator/OperatorProfilePage.jsx';
+
 function ProtectedShell({ permissions, children }) {
   const { user, loading, isAuthenticated } = useAuth();
 
@@ -207,6 +219,96 @@ export function AppRoutes() {
         element={
           <ProtectedShell permissions={['notifications:read']}>
             <NotificationsPage />
+          </ProtectedShell>
+        }
+      />
+
+      {/* Machine Operator Portal (Ritesh) */}
+      <Route
+        path="/operator/dashboard"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorDashboardPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorJobsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorJobDetailPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id/execute"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobExecutePage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id/measurements"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobMeasurementsPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id/downtime"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobDowntimePage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id/verification"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobVerificationPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id/fuel"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobFuelPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/jobs/:id/breakdown"
+        element={
+          <ProtectedShell permissions={['operator:jobs:execute']}>
+            <OperatorJobBreakdownPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/history"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorHistoryPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/operator/profile"
+        element={
+          <ProtectedShell permissions={['operator:jobs:read']}>
+            <OperatorProfilePage />
           </ProtectedShell>
         }
       />
