@@ -35,6 +35,7 @@ import operatorRoutes from './modules/operator/operator.routes.js';
 import inventoryMaintenanceRoutes from './modules/inventory-maintenance/routes.js';
 import { exotelWebhookRouter, telephonyApiRouter } from './modules/telephony/exotel.routes.js';
 import { twilioWhatsappRouter } from './modules/telephony/twilioWhatsapp.routes.js';
+import { twilioVoiceRouter } from './modules/telephony/twilioVoice.routes.js';
 import bookingRoutes from './modules/booking/booking.routes.js';
 
 const REQUEST_ID_RE = /^[\x21-\x7E]{1,120}$/;
@@ -151,8 +152,9 @@ export function createApp() {
   // Public Exotel telephony webhooks (Passthru GET/POST + webhook auth)
   app.use('/api/webhooks/exotel', exotelWebhookRouter);
 
-  // Public Twilio WhatsApp Phase 0 webhook (POST form-urlencoded + X-Twilio-Signature)
+  // Public Twilio WhatsApp Phase 0 & Voice Phase 0 webhooks
   app.use('/api/webhooks/twilio', twilioWhatsappRouter);
+  app.use('/api/webhooks/twilio', twilioVoiceRouter);
 
   // Protected Booking Manager telephony inbox & callback APIs
   app.use('/api/v1/telephony', telephonyApiRouter);
