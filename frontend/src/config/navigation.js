@@ -49,6 +49,29 @@ import {
  */
 export const NAV_GROUPS = [
   {
+    label: 'Farmer Portal',
+    labelKey: 'farmerPortal',
+    hideForRoles: [
+      'SUPER_ADMIN',
+      'ACCOUNTANT',
+      'BOOKING_MANAGER',
+      'FLEET_MANAGER',
+      'OPERATOR',
+      'MECHANIC',
+    ],
+    items: [
+      { label: 'Dashboard', labelKey: 'navDashboard', to: '/farmer/dashboard', icon: LayoutDashboard, roles: ['FARMER'] },
+      { label: 'My Fields', labelKey: 'navFields', to: '/farmer/fields', icon: MapPin, roles: ['FARMER'] },
+      { label: 'Book Equipment', labelKey: 'navBook', to: '/farmer/book', icon: Tractor, roles: ['FARMER'] },
+      { label: 'My Bookings', labelKey: 'navBookings', to: '/farmer/bookings', icon: CalendarClock, roles: ['FARMER'] },
+      { label: 'Work Verification', labelKey: 'navVerifications', to: '/farmer/verifications', icon: ClipboardList, roles: ['FARMER'] },
+      { label: 'Tool Rentals', labelKey: 'navTools', to: '/farmer/tools', icon: Wrench, roles: ['FARMER'] },
+      { label: 'Invoices & Khata', labelKey: 'navFinance', to: '/farmer/finance', icon: BookOpen, roles: ['FARMER'] },
+      { label: 'Straw Reaper', labelKey: 'navStrawReaper', to: '/farmer/straw-reaper', icon: Sprout, roles: ['FARMER'] },
+      { label: 'Notifications', labelKey: 'navNotifications', to: '/farmer/notifications', icon: Bell, roles: ['FARMER'] },
+    ],
+  },
+  {
     label: 'Overview',
     items: [
       {
@@ -74,6 +97,43 @@ export const NAV_GROUPS = [
         to: '/admin/seasonal-reports',
         icon: CalendarRange,
         permissions: ['reports:read'],
+      },
+    ],
+  },
+  {
+    label: 'Fleet Management',
+    hideForRoles: ['FARMER', 'SUPER_ADMIN'],
+    items: [
+      { label: 'Fleet Dashboard', to: '/fleet/dashboard', icon: LayoutDashboard, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+      { label: 'Scheduler & FCFS', to: '/fleet/scheduler', icon: CalendarClock, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+      { label: 'Machines & FSM', to: '/fleet/machines', icon: Tractor, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+      { label: 'Operators & Leave', to: '/fleet/operators', icon: Users, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+      { label: 'Calendar & Travel', to: '/fleet/calendar', icon: MapPin, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+      { label: 'Rain & Breakdowns', to: '/fleet/disruptions', icon: AlertTriangle, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+      { label: 'Fleet Analytics', to: '/fleet/analytics', icon: BarChart3, roles: ['FLEET_MANAGER', 'BOOKING_MANAGER'] },
+    ],
+  },
+  {
+    label: 'Omnichannel Booking',
+    roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'],
+    items: [
+      {
+        label: 'Booking Inbox',
+        to: '/booking/dashboard',
+        icon: Sprout,
+        roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'],
+      },
+      {
+        label: 'Group Bulk Booking',
+        to: '/booking/group-bulk',
+        icon: Layers,
+        roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'],
+      },
+      {
+        label: 'Booking Scheduler',
+        to: '/booking/scheduler',
+        icon: MapPin,
+        roles: ['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER'],
       },
     ],
   },
@@ -278,6 +338,7 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Insights & Comms',
+    hideForRoles: ['FARMER'],
     items: [
       {
         label: 'Reports & Analytics',
@@ -300,52 +361,52 @@ export const NAV_GROUPS = [
   },
   {
     label: 'Inventory',
-    hideForRoles: ['SUPER_ADMIN'],
+    hideForRoles: ['SUPER_ADMIN', 'FARMER'],
     items: [
-      { label: 'Inventory Dashboard', to: '/inventory/dashboard', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Equipment Master', to: '/equipment', icon: Tractor, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Equipment Types', to: '/equipment-types', icon: Layers, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Compatibility', to: '/equipment-compatibility', icon: GitMerge, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
+      { label: 'Inventory Dashboard', to: '/inventory/dashboard', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Equipment Master', to: '/equipment', icon: Tractor, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Equipment Types', to: '/equipment-types', icon: Layers, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Compatibility', to: '/equipment-compatibility', icon: GitMerge, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
     ],
   },
   {
     label: 'Portable Tools',
-    hideForRoles: ['SUPER_ADMIN'],
+    hideForRoles: ['SUPER_ADMIN', 'FARMER'],
     items: [
-      { label: 'Tool Inventory', to: '/tools', icon: Package, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Tool Rentals', to: '/tool-rentals', icon: ClipboardList, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Overdue Tools', to: '/tool-rentals/overdue', icon: Clock, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Deposit Liabilities', to: '/tool-deposits', icon: Shield, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'ACCOUNTANT'] },
+      { label: 'Tool Inventory', to: '/tools', icon: Package, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Tool Rentals', to: '/tool-rentals', icon: ClipboardList, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Overdue Tools', to: '/tool-rentals/overdue', icon: Clock, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Deposit Liabilities', to: '/tool-deposits', icon: Shield, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'Fuel & Maintenance',
-    hideForRoles: ['SUPER_ADMIN'],
+    hideForRoles: ['SUPER_ADMIN', 'FARMER'],
     items: [
-      { label: 'Fuel Logs', to: '/fuel-logs', icon: Fuel, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
-      { label: 'Maintenance Due', to: '/maintenance', icon: Wrench, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
-      { label: 'Service History', to: '/maintenance/history', icon: History, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
-      { label: 'Breakdowns', to: '/breakdowns', icon: AlertTriangle, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Fuel Logs', to: '/fuel-logs', icon: Fuel, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
+      { label: 'Maintenance Due', to: '/maintenance', icon: Wrench, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
+      { label: 'Service History', to: '/maintenance/history', icon: History, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
+      { label: 'Breakdowns', to: '/breakdowns', icon: AlertTriangle, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
     ],
   },
   {
     label: 'Spares & Purchasing',
-    hideForRoles: ['SUPER_ADMIN'],
+    hideForRoles: ['SUPER_ADMIN', 'FARMER'],
     items: [
-      { label: 'Spare Parts', to: '/spare-parts', icon: Boxes, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
-      { label: 'Stock Movements', to: '/stock-movements', icon: ArrowLeftRight, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Suppliers', to: '/suppliers', icon: Truck, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Purchase Orders', to: '/purchase-orders', icon: ShoppingCart, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER'] },
-      { label: 'Seasonal Readiness', to: '/seasonal-readiness', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
-      { label: 'Inventory Reports', to: '/inventory/reports', icon: FileSpreadsheet, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Spare Parts', to: '/spare-parts', icon: Boxes, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
+      { label: 'Stock Movements', to: '/stock-movements', icon: ArrowLeftRight, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Suppliers', to: '/suppliers', icon: Truck, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Purchase Orders', to: '/purchase-orders', icon: ShoppingCart, roles: ['SUPER_ADMIN', 'FLEET_MANAGER'] },
+      { label: 'Seasonal Readiness', to: '/seasonal-readiness', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
+      { label: 'Inventory Reports', to: '/inventory/reports', icon: FileSpreadsheet, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
     ],
   },
   {
     label: 'Mechanic Workspace',
-    hideForRoles: ['SUPER_ADMIN'],
+    hideForRoles: ['SUPER_ADMIN', 'FARMER'],
     items: [
-      { label: 'Mechanic Dashboard', to: '/mechanic/dashboard', icon: Wrench, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
-      { label: 'Repair Tasks', to: '/mechanic/repairs', icon: ClipboardList, roles: ['SUPER_ADMIN', 'INVENTORY_MANAGER', 'MECHANIC'] },
+      { label: 'Mechanic Dashboard', to: '/mechanic/dashboard', icon: Wrench, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
+      { label: 'Repair Tasks', to: '/mechanic/repairs', icon: ClipboardList, roles: ['SUPER_ADMIN', 'FLEET_MANAGER', 'MECHANIC'] },
     ],
   },
 ];
@@ -370,7 +431,8 @@ export function getDefaultHomeForUser(user) {
   if (user.role === 'SUPER_ADMIN') return '/admin/dashboard';
   if (user.role === 'ACCOUNTANT') return '/finance/dashboard';
   if (user.role === 'OPERATOR') return '/operator/dashboard';
-  if (user.role === 'INVENTORY_MANAGER') return '/inventory/dashboard';
   if (user.role === 'MECHANIC') return '/mechanic/dashboard';
+  if (user.role === 'FLEET_MANAGER') return '/fleet/dashboard';
+  if (user.role === 'FARMER') return '/farmer/dashboard';
   return '/notifications';
 }

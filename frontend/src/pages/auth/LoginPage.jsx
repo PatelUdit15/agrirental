@@ -57,7 +57,7 @@ export default function LoginPage() {
             <div className="rounded-card border border-white/10 bg-white/5 p-3.5">
               <ShieldCheck className="h-5 w-5 text-secondary" />
               <p className="mt-2 text-[13px] font-medium text-white">Unified RBAC</p>
-              <p className="text-[12px] text-white/65">One login for all 7 staff roles</p>
+              <p className="text-[12px] text-white/65">One login for staff &amp; farmers</p>
             </div>
             <div className="rounded-card border border-white/10 bg-white/5 p-3.5">
               <Lock className="h-5 w-5 text-secondary" />

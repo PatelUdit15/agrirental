@@ -414,7 +414,7 @@ export function getIntegrationContractsSummary() {
       'BOOKING_MANAGER',
       'FLEET_MANAGER',
       'OPERATOR',
-      'INVENTORY_MANAGER',
+      'FLEET_MANAGER',
       'MECHANIC',
     ],
     note: 'FARMER login role is deferred per team decision; all 7 staff roles remain active.',
@@ -435,7 +435,7 @@ export function getIntegrationContractsSummary() {
         owns: 'Field execution, meter readings, downtime, verification, breakdowns',
       },
       {
-        consumer: 'INVENTORY_MANAGER / MECHANIC',
+        consumer: 'FLEET_MANAGER / MECHANIC',
         endpoints: ['/api/v1/integrations/events (FUEL_LOG_APPROVED, MAINTENANCE_COMPLETED, TOOL_SETTLEMENT_APPROVED)', '/api/v1/finance/deposits'],
         owns: 'Physical equipment, portable tools, fuel logs, maintenance, repairs, spare parts',
       },

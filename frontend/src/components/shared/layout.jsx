@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bell, LogOut, Menu, X, Tractor, KeyRound } from 'lucide-react';
+import { Bell, LogOut, Menu, X, Tractor, KeyRound, Languages } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useLanguage } from '../../context/LanguageContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { api } from '../../services/api.js';
 import { NAV_GROUPS, hasPermission, hasRole } from '../../config/navigation.js';
@@ -12,6 +13,7 @@ import { Button, Input } from './primitives.jsx';
 // 11. Sidebar (256px desktop, #173F35)
 export function Sidebar({ mobileOpen, onClose }) {
   const { user } = useAuth();
+  const { t } = useLanguage();
 
   const content = (
     <div className="flex h-full w-sidebar flex-col bg-sidebar text-white">
@@ -49,7 +51,7 @@ export function Sidebar({ mobileOpen, onClose }) {
           return (
             <div key={group.label}>
               <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-white/50">
-                {group.label}
+                {group.labelKey ? t(group.labelKey) : group.label}
               </p>
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
@@ -68,7 +70,7 @@ export function Sidebar({ mobileOpen, onClose }) {
                       }
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">{item.labelKey ? t(item.labelKey) : item.label}</span>
                     </NavLink>
                   );
                 })}
@@ -107,6 +109,7 @@ export function Sidebar({ mobileOpen, onClose }) {
 // 12. Header (64px)
 export function Header({ onOpenMobileMenu, onOpenChangePassword }) {
   const { user, logout } = useAuth();
+  const { lang, setLanguage } = useLanguage();
   const navigate = useNavigate();
 
   const handleLogout = async () => {
@@ -132,9 +135,30 @@ export function Header({ onOpenMobileMenu, onOpenChangePassword }) {
       </div>
 
       <div className="flex items-center gap-2">
+        {user?.role === 'FARMER' && (
+          <div className="flex items-center rounded-btn border border-border bg-app-bg p-0.5 text-[11px] font-semibold">
+            <Languages className="mx-1.5 h-3.5 w-3.5 text-primary hidden sm:inline" />
+            {[
+              { code: 'hi', label: 'हिन्दी' },
+              { code: 'gu', label: 'ગુજરાતી' },
+              { code: 'en', label: 'EN' },
+            ].map((opt) => (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => setLanguage(opt.code)}
+                className={`rounded-md px-2 py-1 transition-colors ${
+                  lang === opt.code ? 'bg-primary text-white' : 'text-ink hover:bg-secondary/60'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
         <button
           type="button"
-          onClick={() => navigate('/notifications')}
+          onClick={() => navigate(user?.role === 'FARMER' ? '/farmer/notifications' : '/notifications')}
           className="flex h-9 w-9 items-center justify-center rounded-btn border border-border bg-card text-ink hover:bg-app-bg"
           title="Notifications"
         >

@@ -30,6 +30,8 @@ function formatUserDto(user) {
     roleId: user.roleId,
     isActive: user.isActive,
     mustChangePassword: user.mustChangePassword,
+    farmerId: user.farmerId ?? null,
+    preferredLanguage: user.preferredLanguage || 'hi',
     lastLoginAt: user.lastLoginAt,
     permissions: user.role.permissions.map((rp) => rp.permission.code),
   };

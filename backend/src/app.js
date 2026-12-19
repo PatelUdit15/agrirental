@@ -33,6 +33,9 @@ import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import operatorRoutes from './modules/operator/operator.routes.js';
 import inventoryMaintenanceRoutes from './modules/inventory-maintenance/routes.js';
+import omnichannelBookingRoutes from './modules/omnichannel-booking/omnichannel.routes.js';
+import farmerRoutes from './modules/farmer/farmer.routes.js';
+import fleetRoutes from './modules/fleet/fleet.routes.js';
 
 const REQUEST_ID_RE = /^[\x21-\x7E]{1,120}$/;
 const UPLOAD_ROOT = path.resolve(env.UPLOAD_DIR);
@@ -95,19 +98,44 @@ export function createApp() {
 
   // Authenticated download route for uploaded expense/inventory/subsidy documents
   app.get('/uploads/:filename', authenticate, (req, res, next) => {
-    const allowedRoles = new Set([ROLES.SUPER_ADMIN, ROLES.INVENTORY_MANAGER, ROLES.MECHANIC]);
+    const allowedRoles = new Set([ROLES.SUPER_ADMIN, ROLES.FLEET_MANAGER, ROLES.MECHANIC]);
     const hasAccess =
       allowedRoles.has(req.user.role) ||
       req.user.permissions.includes('finance:expenses:read') ||
       req.user.permissions.includes('finance:subsidies:read');
-    if (!hasAccess) {
-      return next(Errors.forbidden('Insufficient permissions to access uploaded files', 'PERMISSION_DENIED'));
-    }
 
     const rawName = String(req.params.filename || '');
     const safeName = path.basename(rawName);
     if (!safeName || safeName !== rawName || safeName.includes('\0') || safeName.startsWith('.')) {
       return next(Errors.badRequest('Invalid file name', 'INVALID_FILE_NAME'));
+    }
+
+    if (!hasAccess && req.user.role === ROLES.FARMER && req.user.farmerId) {
+      prisma.jobPhoto
+        .findFirst({
+          where: {
+            fileUrl: `/uploads/${safeName}`,
+            job: { farmerId: req.user.farmerId },
+          },
+          select: { id: true },
+        })
+        .then((photo) => {
+          if (!photo) {
+            return next(Errors.forbidden('Insufficient permissions to access uploaded files', 'PERMISSION_DENIED'));
+          }
+          const resolvedPath = path.resolve(UPLOAD_ROOT, safeName);
+          if (!resolvedPath.startsWith(UPLOAD_ROOT + path.sep) || !fs.existsSync(resolvedPath)) {
+            return next(Errors.notFound('Uploaded file not found', 'FILE_NOT_FOUND'));
+          }
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.sendFile(resolvedPath);
+        })
+        .catch(next);
+      return;
+    }
+
+    if (!hasAccess) {
+      return next(Errors.forbidden('Insufficient permissions to access uploaded files', 'PERMISSION_DENIED'));
     }
 
     const resolvedPath = path.resolve(UPLOAD_ROOT, safeName);
@@ -141,6 +169,15 @@ export function createApp() {
   app.use('/api/v1/finance/deposits', depositsRoutes);
   app.use('/api/v1/finance/reconciliation', reconciliationRoutes);
   app.use('/api/v1/integrations', integrationsRoutes);
+
+  // Omnichannel Farmer Onboarding & Booking System
+  app.use('/api/v1/omnichannel', omnichannelBookingRoutes);
+
+  // Fleet Manager intelligent scheduling routes
+  app.use('/api/v1/fleet', fleetRoutes);
+
+  // Farmer self-service portal routes
+  app.use('/api/v1/farmer', farmerRoutes);
 
   // Operator portal routes (Ritesh scope)
   app.use('/api/v1/operator', operatorRoutes);

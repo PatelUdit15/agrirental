@@ -26,7 +26,6 @@ const ROLE_OPTIONS = [
   'BOOKING_MANAGER',
   'FLEET_MANAGER',
   'OPERATOR',
-  'INVENTORY_MANAGER',
   'MECHANIC',
 ].map((code) => ({ value: code, label: humanizeEnum(code) }));
 

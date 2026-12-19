@@ -41,6 +41,8 @@ async function loadAuthenticatedUser(token) {
     permissions: user.role.permissions.map((rp) => rp.permission.code),
     isActive: user.isActive,
     mustChangePassword: user.mustChangePassword,
+    farmerId: user.farmerId ?? null,
+    preferredLanguage: user.preferredLanguage || 'hi',
   };
 }
 

@@ -118,7 +118,6 @@ export default function AuditLogsPage() {
               'BOOKING_MANAGER',
               'FLEET_MANAGER',
               'OPERATOR',
-              'INVENTORY_MANAGER',
               'MECHANIC',
             ].map((r) => ({ value: r, label: r.replace(/_/g, ' ') }))}
           />

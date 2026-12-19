@@ -15,7 +15,7 @@ export const sendNotificationSchema = z.object({
   eventType: z.string().trim().min(2).max(80),
   channel: z.enum(['SMS', 'WHATSAPP', 'EMAIL', 'IN_APP']).optional(),
   language: z.enum(['hi', 'en']).default('hi'),
-  recipientType: z.enum(['FARMER', 'OPERATOR', 'MECHANIC', 'STAFF', 'GROUP', 'SUPER_ADMIN', 'ACCOUNTANT', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'INVENTORY_MANAGER']).default('FARMER'),
+  recipientType: z.enum(['FARMER', 'OPERATOR', 'MECHANIC', 'STAFF', 'GROUP', 'SUPER_ADMIN', 'ACCOUNTANT', 'BOOKING_MANAGER', 'FLEET_MANAGER']).default('FARMER'),
   recipientId: z.string().trim().optional().nullable(),
   recipientName: z.string().trim().min(1).max(120),
   recipientAddress: z.string().trim().max(150).optional().nullable(),

@@ -43,6 +43,10 @@ export const PERMISSIONS = [
   { code: 'operator:jobs:read', module: 'operator', description: 'View assigned field jobs, job history, and operator profile' },
   { code: 'operator:jobs:execute', module: 'operator', description: 'Execute assigned field jobs, record measurements, downtime, photos, verification, fuel, and breakdowns' },
   { code: 'operator:jobs:review', module: 'operator', description: 'Approve downtime, meter corrections, and resolve disputed field measurements' },
+
+  // Farmer Portal
+  { code: 'farmer:portal:read', module: 'farmer', description: 'View own farmer dashboard, fields, bookings, work verifications, tool rentals, invoices, Digital Khata, and notifications' },
+  { code: 'farmer:portal:write', module: 'farmer', description: 'Manage own fields, request bookings, verify/dispute completed work, request tools, and request cancellations/reschedules' },
 ];
 
 export const ALL_PERMISSION_CODES = PERMISSIONS.map((p) => p.code);
@@ -79,6 +83,8 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'notifications:send',
   ],
   [ROLES.FLEET_MANAGER]: [
+    'finance:expenses:read',
+    'finance:expenses:write',
     'reports:read',
     'notifications:read',
     'notifications:send',
@@ -90,14 +96,13 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'operator:jobs:read',
     'operator:jobs:execute',
   ],
-  [ROLES.INVENTORY_MANAGER]: [
-    'finance:expenses:read',
-    'notifications:read',
-    'notifications:send',
-  ],
   [ROLES.MECHANIC]: [
     'finance:expenses:read',
     'notifications:read',
     'notifications:send',
+  ],
+  [ROLES.FARMER]: [
+    'farmer:portal:read',
+    'farmer:portal:write',
   ],
 };
