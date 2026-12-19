@@ -41,7 +41,20 @@ export async function evaluateWeatherEligibility({
   for (const r of obsRes.rows) {
     cumulativeRainMm += Number(r.rainfall_mm || 0);
   }
-  const latestDailyRainMm = latestObs ? Number(latestObs.rainfall_mm || 0) : null;
+  const targetMs = targetDate ? new Date(targetDate).getTime() : Date.now();
+  const targetDayIst = new Date(targetMs + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const obsAppliesToTargetDate = (obs) => {
+    if (!obs) return false;
+    if (obs.affected_from && obs.affected_to) {
+      const fMs = new Date(obs.affected_from).getTime();
+      const tMs = new Date(obs.affected_to).getTime();
+      return targetMs >= fMs && targetMs <= tMs;
+    }
+    const obsDayIst = new Date(new Date(obs.recorded_date).getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    return obsDayIst === targetDayIst;
+  };
+  const relevantObs = obsRes.rows.find(obsAppliesToTargetDate) || null;
+  const latestDailyRainMm = relevantObs ? Number(relevantObs.rainfall_mm || 0) : null;
 
   // Optional live forecast via Open-Meteo (zero-key API, 2.5s timeout, graceful failure)
   let liveForecast = null;

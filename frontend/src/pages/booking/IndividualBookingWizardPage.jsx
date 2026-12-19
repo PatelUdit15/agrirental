@@ -54,9 +54,11 @@ export default function IndividualBookingWizardPage() {
     paymentAgreement: 'STANDARD',
     notes: '',
     includeLiveWeather: false,
+    acknowledgeWeatherReview: false,
   });
   const [recResult, setRecResult] = useState(null);
   const [selectedCombo, setSelectedCombo] = useState(null);
+  const [manualSel, setManualSel] = useState({ primaryId: '', attachmentId: '', operatorId: '' });
   const [confirmedResult, setConfirmedResult] = useState(null);
 
   const refQ = useQuery({ queryKey: ['booking-reference'], queryFn: () => unwrap(api.get('/booking/reference')), staleTime: 60_000 });
@@ -88,7 +90,13 @@ export default function IndividualBookingWizardPage() {
     mutationFn: (payload) => unwrap(api.post('/booking/scheduling/recommend', payload)),
     onSuccess: (data) => {
       setRecResult(data);
-      setSelectedCombo(data.recommendations?.[0] || null);
+      const top = data.recommendations?.[0] || null;
+      setSelectedCombo(top);
+      setManualSel({
+        primaryId: top?.primaryEquipment?.id || '',
+        attachmentId: top?.attachmentEquipment?.id || '',
+        operatorId: top?.operator?.id || '',
+      });
       setStep(3);
     },
     onError: (e) => toast.error(extractErrorMessage(e)),
@@ -134,12 +142,13 @@ export default function IndividualBookingWizardPage() {
       requestedEnd: selectedCombo?.requestedEnd || null,
       cropType: form.cropType || null,
       urgency: form.urgency,
-      primaryEquipmentId: action === 'CONFIRM' ? selectedCombo?.primaryEquipment?.id : null,
-      attachmentEquipmentId: action === 'CONFIRM' ? selectedCombo?.attachmentEquipment?.id || null : null,
-      operatorId: action === 'CONFIRM' ? selectedCombo?.operator?.id || null : null,
+      primaryEquipmentId: action === 'CONFIRM' ? (manualSel.primaryId || selectedCombo?.primaryEquipment?.id) : null,
+      attachmentEquipmentId: action === 'CONFIRM' ? (manualSel.attachmentId || selectedCombo?.attachmentEquipment?.id || null) : null,
+      operatorId: action === 'CONFIRM' ? (manualSel.operatorId || selectedCombo?.operator?.id || null) : null,
       agreedRateOverride: form.agreedRateOverride ? Number(form.agreedRateOverride) : null,
       discountAmount: Number(form.discountAmount || 0),
       paymentAgreement: form.paymentAgreement,
+      acknowledgeWeatherReview: Boolean(form.acknowledgeWeatherReview),
       notes: form.notes || null,
       waitlistReason: action === 'WAITLIST' ? (recResult?.blockingReasons?.join('; ') || 'Manager waitlisted') : null,
     });
@@ -204,7 +213,7 @@ export default function IndividualBookingWizardPage() {
         {[
           { n: 1, label: '1. Farmer & Field' },
           { n: 2, label: '2. Service & Time' },
-          { n: 3, label: '3. Smart Allocation' },
+          { n: 3, label: '3. Machines, Operators & Rates' },
           { n: 4, label: '4. Review & Confirm' },
         ].map((s) => (
           <button
@@ -318,19 +327,100 @@ export default function IndividualBookingWizardPage() {
         </div>
       )}
 
-      {/* Step 3: Explainable Multi-Resource Recommendations */}
+      {/* Step 3: Machines, Operators, Rates & Weather Readiness */}
       {step === 3 && recResult && (
         <div className="space-y-4">
-          {/* Weather Banner */}
+          {/* Rate & Service Charge Summary Banner */}
+          <div className="rounded-card border border-primary/30 bg-card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">Service & Pricing Summary</div>
+                <div className="text-[16px] font-semibold text-ink">
+                  {recResult.service.name} ·{' '}
+                  <span className="text-primary">
+                    {appliedRate > 0 ? `${formatINR(appliedRate)} / ${humanizeEnum(recResult.service.billingUnit).replace('Per ', '')}` : 'Custom Rate Required'}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[12px] text-muted">
+                  Qty: <strong>{form.estimatedQuantity}</strong> · Est. Work Duration: <strong>{recResult.estimatedDuration.productiveHours} hrs</strong> ·{' '}
+                  {recResult.service.includesOperator ? 'Operator Included' : 'Self-Service (No Operator)'} ·{' '}
+                  {recResult.service.includesFuel ? 'Diesel Included' : 'Diesel Separate'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-primary/30 bg-secondary/40 px-4 py-2 text-right">
+                <div className="text-[11px] text-muted">Estimated Total</div>
+                <div className="text-[20px] font-bold text-primary">{appliedRate > 0 ? formatINR(estCharge) : 'Rate TBD'}</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Direct Machine / Attachment / Operator Picker */}
+          <div className="rounded-card border border-border bg-card p-4">
+            <div className="mb-2 text-[14px] font-semibold text-ink">Select or Customize Machine, Attachment & Operator</div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Select
+                label="Available Machine"
+                value={manualSel.primaryId}
+                onChange={(e) => setManualSel((p) => ({ ...p, primaryId: e.target.value }))}
+                options={[
+                  { value: '', label: 'Select machine...' },
+                  ...(recResult.availablePrimaries || []).map((m) => ({
+                    value: m.id,
+                    label: `${m.code} — ${m.name}${m.currentEstimatedL != null ? ` (${m.currentEstimatedL}L)` : ''}`,
+                  })),
+                ]}
+              />
+              {(recResult.availableAttachments || []).length > 0 && (
+                <Select
+                  label="Compatible Attachment"
+                  value={manualSel.attachmentId}
+                  onChange={(e) => setManualSel((p) => ({ ...p, attachmentId: e.target.value }))}
+                  options={[
+                    { value: '', label: 'Select attachment...' },
+                    ...(recResult.availableAttachments || []).map((a) => ({
+                      value: a.id,
+                      label: `${a.code} — ${a.name}`,
+                    })),
+                  ]}
+                />
+              )}
+              {(recResult.availableOperators || []).length > 0 && (
+                <Select
+                  label="Qualified Operator"
+                  value={manualSel.operatorId}
+                  onChange={(e) => setManualSel((p) => ({ ...p, operatorId: e.target.value }))}
+                  options={[
+                    { value: '', label: 'Select operator...' },
+                    ...(recResult.availableOperators || []).map((o) => ({
+                      value: o.id,
+                      label: `${o.code} — ${o.name} (${o.jobsToday || 0} jobs today)`,
+                    })),
+                  ]}
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Weather Banner + Override Toggle */}
           <div className={`rounded-card border p-4 text-[13px] ${recResult.weather.decision === 'WEATHER_BLOCKED' ? 'border-danger/40 bg-[#fee2e2]/40' : recResult.weather.decision === 'CAUTION' ? 'border-warning/40 bg-[#fef3c7]/50' : 'border-success/30 bg-[#dcfce7]/30'}`}>
             <div className="flex items-center gap-2 font-semibold text-ink">
               <CloudRain className="h-4 w-4" />
               Weather Decision: {recResult.weather.decision} (Source: {recResult.weather.source} · Cum. Rain: {recResult.weather.cumulativeRainMm} mm)
             </div>
             {recResult.weather.reasons.map((r, i) => <div key={i} className="mt-1 text-muted">{r}</div>)}
+            {recResult.weather.decision === 'WEATHER_BLOCKED' && (
+              <label className="mt-2.5 flex items-center gap-2 font-medium text-ink">
+                <input
+                  type="checkbox"
+                  checked={form.acknowledgeWeatherReview}
+                  onChange={(e) => setForm((p) => ({ ...p, acknowledgeWeatherReview: e.target.checked }))}
+                />
+                Acknowledge weather advisory & allow booking confirmation anyway (Manager Override)
+              </label>
+            )}
           </div>
 
-          {recResult.blockingReasons?.length > 0 && (
+          {recResult.blockingReasons?.length > 0 && !form.acknowledgeWeatherReview && (
             <div className="rounded-card border border-danger/40 bg-[#fee2e2]/30 p-4 text-[13px]">
               <div className="mb-1 flex items-center gap-2 font-semibold text-danger">
                 <AlertTriangle className="h-4 w-4" /> Blocking Conditions Detected
@@ -349,25 +439,40 @@ export default function IndividualBookingWizardPage() {
           {/* Ranked Combinations */}
           <div className="space-y-3">
             <h3 className="text-[15px] font-semibold text-ink">
-              Ranked Conflict-Free Allocation Suggestions ({recResult.recommendations.length})
+              Recommended Machine & Operator Combinations ({recResult.recommendations.length})
             </h3>
             {recResult.recommendations.map((rec, idx) => {
               const isSelected = selectedCombo === rec;
+              const canConfirmThis = (rec.readyToConfirm || (form.acknowledgeWeatherReview && rec.fuel.status !== 'INSUFFICIENT_FUEL'));
               return (
                 <div
                   key={idx}
-                  onClick={() => setSelectedCombo(rec)}
+                  onClick={() => {
+                    setSelectedCombo(rec);
+                    setManualSel({
+                      primaryId: rec.primaryEquipment?.id || '',
+                      attachmentId: rec.attachmentEquipment?.id || '',
+                      operatorId: rec.operator?.id || '',
+                    });
+                  }}
                   className={`cursor-pointer rounded-card border p-4 transition-colors ${isSelected ? 'border-primary bg-secondary/25' : 'border-border bg-card hover:border-primary/50'}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-3 text-[14px] font-semibold text-ink">
                       <span className="rounded bg-primary px-2 py-0.5 text-[11px] text-white">#{idx + 1} · Score {rec.score}</span>
-                      <span className="flex items-center gap-1"><Tractor className="h-4 w-4 text-primary" /> {rec.primaryEquipment.code} {rec.attachmentEquipment ? `+ ${rec.attachmentEquipment.code}` : ''}</span>
+                      <span className="flex items-center gap-1">
+                        <Tractor className="h-4 w-4 text-primary" />
+                        {rec.primaryEquipment.code} ({rec.primaryEquipment.name})
+                        {rec.attachmentEquipment ? ` + ${rec.attachmentEquipment.code} (${rec.attachmentEquipment.name})` : ''}
+                      </span>
                       {rec.operator && <span className="flex items-center gap-1"><UserCheck className="h-4 w-4 text-info" /> {rec.operator.code} ({rec.operator.name})</span>}
                     </div>
                     <div className="flex items-center gap-2">
+                      <span className="rounded bg-secondary px-2 py-0.5 text-[12px] font-bold text-primary">
+                        {appliedRate > 0 ? `${formatINR(appliedRate)}/${humanizeEnum(recResult.service.billingUnit).replace('Per ', '')} → Est. ${formatINR(estCharge)}` : 'Rate TBD'}
+                      </span>
                       <StatusBadge status={rec.fuel.status === 'READY' || rec.fuel.status === 'NOT_APPLICABLE' ? 'ACTIVE' : 'OVERDUE'} label={`Fuel: ${humanizeEnum(rec.fuel.status)}`} />
-                      <StatusBadge status={rec.readyToConfirm ? 'CONFIRMED' : 'WAITLISTED'} label={rec.readyToConfirm ? 'Ready' : 'Blocked'} />
+                      <StatusBadge status={canConfirmThis ? 'CONFIRMED' : 'WAITLISTED'} label={canConfirmThis ? 'Ready' : 'Weather Block'} />
                     </div>
                   </div>
                   <div className="mt-2 grid grid-cols-1 gap-2 text-[12px] text-muted sm:grid-cols-3">
@@ -392,7 +497,10 @@ export default function IndividualBookingWizardPage() {
               <Button variant="outline" onClick={() => handleSubmit('WAITLIST')} loading={saveMut.isPending}>
                 Place on Fair Waitlist
               </Button>
-              <Button disabled={!selectedCombo || !selectedCombo.readyToConfirm} onClick={() => setStep(4)}>
+              <Button
+                disabled={!manualSel.primaryId && !selectedCombo || (recResult.weather.decision === 'WEATHER_BLOCKED' && !form.acknowledgeWeatherReview) || selectedCombo?.fuel?.status === 'INSUFFICIENT_FUEL'}
+                onClick={() => setStep(4)}
+              >
                 Review & Confirm
               </Button>
             </div>
@@ -401,7 +509,7 @@ export default function IndividualBookingWizardPage() {
       )}
 
       {/* Step 4: Allocation Review Panel & Atomic Confirm */}
-      {step === 4 && selectedCombo && (
+      {step === 4 && (selectedCombo || manualSel.primaryId) && (
         <div className="space-y-4 rounded-card border border-border bg-card p-5">
           <div className="flex items-center gap-2 text-[16px] font-semibold text-ink">
             <ShieldCheck className="h-5 w-5 text-primary" /> Allocation Review Panel
@@ -414,10 +522,14 @@ export default function IndividualBookingWizardPage() {
               <div>Crop: {form.cropType} · Urgency: {form.urgency}</div>
             </div>
             <div className="rounded-lg border border-border bg-app-bg p-3 space-y-1">
-              <div className="font-semibold text-ink">Proposed Resources</div>
-              <div>Machine: {selectedCombo.primaryEquipment.code} — {selectedCombo.primaryEquipment.name}</div>
-              {selectedCombo.attachmentEquipment && <div>Attachment: {selectedCombo.attachmentEquipment.code} — {selectedCombo.attachmentEquipment.name}</div>}
-              {selectedCombo.operator && <div>Operator: {selectedCombo.operator.code} — {selectedCombo.operator.name}</div>}
+              <div className="font-semibold text-ink">Selected Resources & Schedule</div>
+              <div>Machine: {(recResult?.availablePrimaries || []).find((p) => p.id === manualSel.primaryId)?.code || selectedCombo.primaryEquipment.code} — {(recResult?.availablePrimaries || []).find((p) => p.id === manualSel.primaryId)?.name || selectedCombo.primaryEquipment.name}</div>
+              {(manualSel.attachmentId || selectedCombo.attachmentEquipment) && (
+                <div>Attachment: {(recResult?.availableAttachments || []).find((a) => a.id === manualSel.attachmentId)?.code || selectedCombo.attachmentEquipment?.code} — {(recResult?.availableAttachments || []).find((a) => a.id === manualSel.attachmentId)?.name || selectedCombo.attachmentEquipment?.name}</div>
+              )}
+              {(manualSel.operatorId || selectedCombo.operator) && (
+                <div>Operator: {(recResult?.availableOperators || []).find((o) => o.id === manualSel.operatorId)?.code || selectedCombo.operator?.code} — {(recResult?.availableOperators || []).find((o) => o.id === manualSel.operatorId)?.name || selectedCombo.operator?.name}</div>
+              )}
               <div>Schedule: {formatDateTimeIST(selectedCombo.requestedStart)} → {formatDateTimeIST(selectedCombo.requestedEnd)}</div>
             </div>
           </div>

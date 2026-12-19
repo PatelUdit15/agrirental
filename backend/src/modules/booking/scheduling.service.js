@@ -226,6 +226,7 @@ export async function recommendAllocations({
     const svcRes = await client.query(`SELECT * FROM rental_services WHERE id = $1::uuid`, [serviceId]);
     if (!svcRes.rows.length) throw Errors.notFound('Rental service not found');
     const svc = svcRes.rows[0];
+    const standardRate = svc.standard_rate != null ? Number(svc.standard_rate) : null;
 
     const reqRes = await client.query(
       `SELECT resource_kind::text AS resource_kind, quantity, is_mandatory, compatibility_tag
@@ -316,7 +317,7 @@ export async function recommendAllocations({
          LEFT JOIN equipment_types et ON et.id = e."equipmentTypeId"
          LEFT JOIN equipment_fuel_configs fc ON fc.equipment_id = e.id
          WHERE e."isActive" = true AND e.category = 'PORTABLE_TOOL'
-         ORDER BY e."equipmentCode" ASC`,
+         ORDER BY (CASE WHEN e."equipmentCode" ~ '^(EQ|TL)-' THEN 0 ELSE 1 END), e."equipmentCode" ASC`,
         [reqStart.toISOString()]
       );
       primaryCandidates = tRes.rows;
@@ -329,7 +330,7 @@ export async function recommendAllocations({
          JOIN equipment_types et ON et.id = e."equipmentTypeId"
          LEFT JOIN equipment_fuel_configs fc ON fc.equipment_id = e.id
          WHERE e."isActive" = true AND et.code = $1
-         ORDER BY e."equipmentCode" ASC`,
+         ORDER BY (CASE WHEN e."equipmentCode" ~ '^(EQ|TL)-' THEN 0 ELSE 1 END), e."equipmentCode" ASC`,
         [typeCode]
       );
       primaryCandidates = mRes.rows;
@@ -346,7 +347,7 @@ export async function recommendAllocations({
          JOIN equipment_types et ON et.id = e."equipmentTypeId"
          LEFT JOIN equipment_fuel_configs fc ON fc.equipment_id = e.id
          WHERE e."isActive" = true AND et.code = $1
-         ORDER BY e."equipmentCode" ASC`,
+         ORDER BY (CASE WHEN e."equipmentCode" ~ '^(EQ|TL)-' THEN 0 ELSE 1 END), e."equipmentCode" ASC`,
         [attTypeCode]
       );
       attachmentCandidates = aRes.rows;
@@ -489,9 +490,10 @@ export async function recommendAllocations({
       }
     }
 
-    // 7. Build & score ranked combinations (soft constraints)
+    // 7. Build & score ranked combinations (soft constraints), keeping top diverse combos first
     const recommendations = [];
     const maxCombos = 8;
+    const estChargeBase = standardRate != null ? roundNum(standardRate * qty, 2) : null;
 
     const attList = attachmentKind ? eligibleAttachments : [null];
     const opList = needsOperator ? eligibleOperators : [null];
@@ -532,6 +534,14 @@ export async function recommendAllocations({
             primaryEquipment: { id: pm.id, code: pm.equipmentCode, name: pm.name, typeCode: pm.type_code, maintenance: pm.maint },
             attachmentEquipment: att ? { id: att.id, code: att.equipmentCode, name: att.name, typeCode: att.type_code } : null,
             operator: op ? { id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today } : null,
+            rateSummary: {
+              standardRate,
+              billingUnit: svc.billing_unit,
+              quantity: qty,
+              estimatedCharge: estChargeBase,
+              includesOperator: Boolean(svc.includes_operator),
+              includesFuel: Boolean(svc.includes_fuel),
+            },
             travelBefore: pm.tt.travelBefore,
             travelAfter: pm.tt.travelAfter,
             previousJob: pm.tt.previousJob,
@@ -550,6 +560,21 @@ export async function recommendAllocations({
 
     recommendations.sort((a, b) => b.score - a.score);
 
+    // Diversify top picks across different tractors/attachments so manager sees varied machines+operators
+    const diverseTop = [];
+    const seenPrimary = new Set();
+    for (const rec of recommendations) {
+      if (!seenPrimary.has(rec.primaryEquipment.id)) {
+        seenPrimary.add(rec.primaryEquipment.id);
+        diverseTop.push(rec);
+      }
+      if (diverseTop.length >= maxCombos) break;
+    }
+    for (const rec of recommendations) {
+      if (diverseTop.length >= maxCombos) break;
+      if (!diverseTop.includes(rec)) diverseTop.push(rec);
+    }
+
     // Collect earliest valid alternative suggestion if conflicts exist
     const alternativeSuggestions = [];
     for (const r of primaryRejections) {
@@ -557,12 +582,16 @@ export async function recommendAllocations({
     }
 
     return {
-      service: { id: svc.id, code: svc.code, name: svc.name, billingUnit: svc.billing_unit, standardRate: svc.standard_rate, includesOperator: svc.includes_operator, includesFuel: svc.includes_fuel },
+      service: { id: svc.id, code: svc.code, name: svc.name, billingUnit: svc.billing_unit, standardRate: svc.standard_rate, includesOperator: svc.includes_operator, includesFuel: svc.includes_fuel, defaultDeposit: svc.default_deposit_amount },
+      rateSummary: { standardRate, billingUnit: svc.billing_unit, quantity: qty, estimatedCharge: estChargeBase, includesOperator: Boolean(svc.includes_operator), includesFuel: Boolean(svc.includes_fuel) },
       estimatedDuration: { productiveHours, durationMins, prepMinutes, isConfigurableAssumption: true },
       requestedWindow: { start: reqStart.toISOString(), end: reqEnd.toISOString() },
       weather,
-      feasible: recommendations.length > 0 && weather.decision !== 'WEATHER_BLOCKED',
-      recommendations: recommendations.slice(0, maxCombos),
+      feasible: diverseTop.length > 0 && weather.decision !== 'WEATHER_BLOCKED',
+      recommendations: diverseTop,
+      availablePrimaries: eligiblePrimaries.map((p) => ({ id: p.id, code: p.equipmentCode, name: p.name, typeCode: p.type_code, fuelStatus: p.fuel?.status, currentEstimatedL: p.fuel?.currentEstimatedL })),
+      availableAttachments: eligibleAttachments.map((a) => ({ id: a.id, code: a.equipmentCode, name: a.name, typeCode: a.type_code })),
+      availableOperators: eligibleOperators.map((o) => ({ id: o.id, code: o.code, name: o.full_name, jobsToday: o.jobs_today })),
       blockingReasons,
       alternativeSuggestions: alternativeSuggestions.slice(0, 4),
       rejectionsSummary: {
