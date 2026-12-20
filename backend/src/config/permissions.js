@@ -96,12 +96,6 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'operator:jobs:read',
     'operator:jobs:execute',
   ],
-  [ROLES.INVENTORY_MANAGER]: [
-    'finance:expenses:read',
-    'finance:expenses:write',
-    'notifications:read',
-    'notifications:send',
-  ],
   [ROLES.MECHANIC]: [
     'finance:expenses:read',
     'notifications:read',

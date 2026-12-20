@@ -33,6 +33,8 @@ import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import operatorRoutes from './modules/operator/operator.routes.js';
 import inventoryMaintenanceRoutes from './modules/inventory-maintenance/routes.js';
+import whatsappRoutes from './modules/whatsapp-bot/whatsapp.routes.js';
+import whatsappInboxRoutes from './modules/whatsapp-bot/whatsapp.inbox.routes.js';
 import { exotelWebhookRouter, telephonyApiRouter } from './modules/telephony/exotel.routes.js';
 import { twilioWhatsappRouter } from './modules/telephony/twilioWhatsapp.routes.js';
 import { twilioVoiceRouter } from './modules/telephony/twilioVoice.routes.js';
@@ -62,7 +64,16 @@ export function createApp() {
       credentials: true,
     })
   );
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        if (req.originalUrl?.startsWith('/api/v1/webhooks/whatsapp')) {
+          req.rawBody = buf;
+        }
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser());
   // Attach sanitized unique request reference for audit trail traceability
@@ -200,8 +211,14 @@ export function createApp() {
   // Protected Booking Manager telephony inbox & callback APIs
   app.use('/api/v1/telephony', telephonyApiRouter);
 
+  // WhatsApp Booking Inbox API (lists PENDING WhatsApp bookings + manual confirm/reject)
+  app.use('/api/v1/booking/whatsapp-inbox', whatsappInboxRoutes);
+
   // Booking Manager & Agricultural Operations Command Center
   app.use('/api/v1/booking', bookingRoutes);
+
+  // WhatsApp Cloud API / Baileys booking chatbot webhook (public + HMAC-verified, MUST be before Rohit's global-auth '/api/v1' router!)
+  app.use('/api/v1/webhooks/whatsapp', whatsappRoutes);
 
   // Inventory & Maintenance routes (Rohit scope)
   app.use('/api/v1', inventoryMaintenanceRoutes);

@@ -27,6 +27,8 @@ pnpm-debug.log*
 # Uploads / local temp files
 backend/uploads/*
 !backend/uploads/.gitkeep
+backend/.baileys_auth/
+.baileys_auth/
 tmp/
 .tmp/
 
