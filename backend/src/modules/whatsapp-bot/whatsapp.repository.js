@@ -564,4 +564,23 @@ export async function getLatestInquiryByPhone(rawPhone) {
   return res.rows[0] || null;
 }
 
+export async function getFarmerWhatsAppPrefs(rawPhone) {
+  const tail = last10Digits(rawPhone);
+  if (!tail || tail.length < 7) {
+    return { language: 'en', replyToJid: null };
+  }
+  const res = await getPool().query(
+    `SELECT language, draft->>'_replyToJid' AS reply_to_jid
+     FROM whatsapp_sessions
+     WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1
+     ORDER BY updated_at DESC
+     LIMIT 1`,
+    [tail]
+  );
+  return {
+    language: res.rows[0]?.language || 'en',
+    replyToJid: res.rows[0]?.reply_to_jid || null,
+  };
+}
+
 export { getPool };

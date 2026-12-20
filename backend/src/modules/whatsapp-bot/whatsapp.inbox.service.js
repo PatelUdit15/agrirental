@@ -3,9 +3,11 @@ import { Errors } from '../../shared/AppError.js';
 import { recordAuditLog } from '../../middleware/audit.js';
 import { sendNotification } from '../notifications/notifications.service.js';
 import { sendText } from './whatsapp.client.js';
+import { sendFarmerBookingConfirmedAlert } from './whatsapp.notify.js';
 import {
   ensureFarmerAndField,
   estimateBookingDurationMins,
+  getFarmerWhatsAppPrefs,
   getPool,
 } from './whatsapp.repository.js';
 
@@ -141,10 +143,18 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
       `SELECT i.*, rs.name AS service_name, rs.billing_unit::text AS billing_unit,
               rs.standard_rate, rs.is_rate_configured, rs.includes_operator,
               rs.includes_fuel, rs.productivity_per_hour, rs.default_setup_minutes,
+              f.full_name AS farmer_full_name,
+              v.name AS village_name, v.district AS village_district,
+              fld.name AS field_name, fld.original_area AS field_original_area,
+              fld.original_unit::text AS field_original_unit,
               b.id AS existing_booking_id, b.code AS existing_booking_code,
               b.status::text AS existing_booking_status, b.estimated_quantity AS booking_qty,
-              b.requested_start AS booking_start
+              b.requested_start AS booking_start, b.requested_end AS booking_end,
+              b.crop_type AS booking_crop_type
        FROM inquiries i
+       LEFT JOIN farmers f ON f.id = i.farmer_id
+       LEFT JOIN villages v ON v.id = i.village_id
+       LEFT JOIN fields fld ON fld.id = i.field_id
        LEFT JOIN rental_services rs ON rs.id = i.requested_service_id
        LEFT JOIN bookings b ON b.id = i.converted_booking_id
        WHERE i.id = $1::uuid
@@ -183,8 +193,11 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
 
     let bookingId = row.existing_booking_id;
     let bookingCode = row.existing_booking_code;
+    let resolvedFarmerId = row.farmer_id || null;
     const qty = Math.max(0.01, Number(row.booking_qty || row.estimated_quantity || 1));
+    const durationMins = estimateBookingDurationMins(row, qty);
     const startAt = row.booking_start || row.preferred_date_start || new Date();
+    let endAt = row.booking_end || new Date(new Date(startAt).getTime() + durationMins * 60 * 1000);
 
     if (bookingId) {
       await client.query(
@@ -210,10 +223,10 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
         standardizedAcres: qty,
       });
 
+      resolvedFarmerId = resolved.farmerId;
       bookingId = crypto.randomUUID();
       bookingCode = generateBookingCode();
-      const durationMins = estimateBookingDurationMins(row, qty);
-      const endAt = new Date(new Date(startAt).getTime() + durationMins * 60 * 1000);
+      endAt = new Date(new Date(startAt).getTime() + durationMins * 60 * 1000);
 
       await client.query(
         `INSERT INTO bookings (
@@ -293,11 +306,23 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
     await client.query(
       `UPDATE inquiries
        SET status = 'CONVERTED'::"InquiryStatus",
+           lifecycle_stage = 'CONVERTED',
            converted_booking_id = $2::uuid,
            updated_at = NOW()
        WHERE id = $1::uuid`,
       [inquiryId, bookingId]
     );
+
+    // Fetch any allocated equipment/operator labels linked to this booking
+    const allocRes = await client.query(
+      `SELECT ra.resource_type::text AS resource_type,
+              COALESCE(eq.equipment_code || ' - ' || eq.name, op.code || ' - ' || op.full_name) AS label
+       FROM resource_allocations ra
+       LEFT JOIN equipment eq ON ra.resource_type = 'EQUIPMENT' AND eq.id = ra.resource_id
+       LEFT JOIN operators op ON ra.resource_type = 'OPERATOR' AND op.id = ra.resource_id
+       WHERE ra.booking_id = $1::uuid AND ra.status = 'ACTIVE'`,
+      [bookingId]
+    ).catch(() => ({ rows: [] }));
 
     await client.query('COMMIT');
 
@@ -307,12 +332,30 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
       bookingStatus: 'CONFIRMED',
       inquiryId: row.id,
       inquiryCode: row.code,
+      farmerId: resolvedFarmerId,
       phone: row.phone,
+      farmerName: row.farmer_full_name || row.caller_name,
       callerName: row.caller_name,
+      villageName: row.village_name || null,
+      district: row.village_district || null,
+      fieldName: row.field_name || null,
+      originalArea: row.field_original_area ?? null,
+      originalUnit: row.field_original_unit || null,
+      cropType: row.booking_crop_type || row.crop_type || null,
       serviceName: row.service_name,
+      billingUnit: row.billing_unit,
+      includesOperator: Boolean(row.includes_operator),
+      includesFuel: Boolean(row.includes_fuel),
+      quantity: qty,
       appliedRate: effectiveRate,
       estimatedAmount: estAmount,
       preferredDate: startAt,
+      scheduledStart: startAt,
+      scheduledEnd: endAt,
+      confirmedBy: user?.name || user?.email || 'Booking Manager',
+      equipmentList: allocRes.rows.filter((a) => a.resource_type === 'EQUIPMENT').map((a) => a.label),
+      operatorList: allocRes.rows.filter((a) => a.resource_type === 'OPERATOR').map((a) => a.label),
+      notes: notes || null,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -321,28 +364,24 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
     client.release();
   }
 
-  // Send real WhatsApp confirmation back to the farmer (non-fatal if Baileys is offline)
-  const waMsg = [
-    '✅ *Booking Confirmed — Dharti Agri Rentals!*',
-    `Booking ID: *${result.bookingCode}*`,
-    `Service: ${result.serviceName || '—'}`,
-    `Rate: ₹${result.appliedRate}`,
-    `Date: ${formatIstDate(result.preferredDate)}`,
-    notes ? `Note: ${notes}` : null,
-    '',
-    'Our operator will contact you before dispatch. Thank you!',
-  ]
-    .filter((l) => l !== null)
-    .join('\n');
-
-  const waRes = await sendText(result.phone, waMsg).catch(() => ({ ok: false }));
+  // Send detailed booking confirmation alert to farmer (WhatsApp + Farmer Portal IN_APP)
+  const alertRes = await sendFarmerBookingConfirmedAlert(result, {
+    req,
+    createdById: user?.id || null,
+  });
 
   await recordAuditLog({
     req,
     action: 'WHATSAPP_BOOKING_CONFIRMED',
     entityType: 'Booking',
     entityId: result.bookingId,
-    afterData: { ...result, whatsappNotified: Boolean(waRes?.ok && !waRes?.dryRun) },
+    afterData: {
+      bookingCode: result.bookingCode,
+      appliedRate: result.appliedRate,
+      estimatedAmount: result.estimatedAmount,
+      whatsappNotified: alertRes.whatsappNotified,
+      farmerInAppNotified: alertRes.farmerInAppNotified,
+    },
   }).catch(() => {});
 
   await sendNotification({
@@ -354,7 +393,7 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
       recipientType: 'FLEET_MANAGER',
       recipientName: 'Fleet Manager',
       subject: `WhatsApp Booking Confirmed: ${result.bookingCode}`,
-      message: `${user?.name || 'Booking Manager'} confirmed ${result.bookingCode} (${result.callerName || result.phone}) for ${result.serviceName} on ${formatIstDate(result.preferredDate)}.`,
+      message: `${result.confirmedBy} confirmed ${result.bookingCode} (${result.farmerName || result.phone}) for ${result.serviceName} on ${formatIstDate(result.preferredDate)}.`,
       triggerModule: 'WHATSAPP_BOT',
       sourceEntityType: 'Booking',
       sourceEntityId: result.bookingId,
@@ -363,7 +402,8 @@ export async function confirmWhatsAppBooking({ inquiryId, agreedRateOverride = n
 
   return {
     ...result,
-    whatsappNotified: Boolean(waRes?.ok && !waRes?.dryRun),
+    whatsappNotified: alertRes.whatsappNotified,
+    farmerInAppNotified: alertRes.farmerInAppNotified,
   };
 }
 
@@ -446,6 +486,7 @@ export async function rejectWhatsAppBooking({ inquiryId, reason = 'Slot unavaila
     client.release();
   }
 
+  const prefs = await getFarmerWhatsAppPrefs(result.phone).catch(() => ({ language: 'en', replyToJid: null }));
   const waRes = await sendText(
     result.phone,
     [
@@ -454,7 +495,8 @@ export async function rejectWhatsAppBooking({ inquiryId, reason = 'Slot unavaila
       `Reason: ${reason}`,
       '',
       'Send "Hi" anytime to choose another date or equipment.',
-    ].join('\n')
+    ].join('\n'),
+    { replyToJid: prefs.replyToJid || undefined }
   ).catch(() => ({ ok: false }));
 
   await recordAuditLog({

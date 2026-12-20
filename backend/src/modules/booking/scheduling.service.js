@@ -15,6 +15,7 @@ import { resolveApplicableRate } from './bookingCore.service.js';
 import { evaluateEquipmentCompatibility } from './compatibility.service.js';
 import { fetchHourlyOpenMeteoForecast, evaluateHourlyBookingWindow } from './weatherForecast.service.js';
 import { calculateRoadRoute } from './routing.service.js';
+import { sendFarmerBookingConfirmedAlert } from '../whatsapp-bot/whatsapp.notify.js';
 import { Errors } from '../../shared/AppError.js';
 
 const TYPE_MAP_BY_KIND = {
@@ -1318,6 +1319,42 @@ export async function createOrConfirmBooking(payload, user, req) {
       createdById: user?.id || null,
     });
 
+    // When confirmed by Booking Manager, send full booking details alert to the farmer (WhatsApp + Farmer Portal IN_APP)
+    let farmerAlert = null;
+    if (bookingStatus === 'CONFIRMED') {
+      farmerAlert = await sendFarmerBookingConfirmedAlert(
+        {
+          bookingId,
+          bookingCode,
+          farmerId: farmer.id,
+          farmerName: farmer.full_name,
+          phone: farmer.phone,
+          villageName: field.village_name || null,
+          fieldName: field.name || null,
+          originalArea: field.original_area ?? null,
+          originalUnit: field.original_unit || null,
+          cropType: payload.cropType || field.crop_type || null,
+          serviceName: svc.name,
+          billingUnit: rateInfo.billingUnit || svc.billing_unit,
+          includesOperator: Boolean(svc.includes_operator),
+          includesFuel: Boolean(svc.includes_fuel),
+          quantity: qty,
+          appliedRate,
+          estimatedAmount: fin?.farmerCharge ?? null,
+          scheduledStart: reqStart,
+          scheduledEnd: reqEnd,
+          confirmedBy: user?.name || user?.email || 'Booking Manager',
+          equipmentList: allocatedItems.filter((a) => a.resourceType === 'EQUIPMENT').map((a) => a.label),
+          operatorList: allocatedItems.filter((a) => a.resourceType === 'OPERATOR').map((a) => a.label),
+          notes: payload.notes || null,
+        },
+        { req, createdById: user?.id || null }
+      ).catch((err) => {
+        console.warn('[scheduling] Farmer confirmation alert error:', err.message);
+        return null;
+      });
+    }
+
     await writeBookingAudit({
       actor: user,
       action: `BOOKING_${bookingStatus}`,
@@ -1338,6 +1375,12 @@ export async function createOrConfirmBooking(payload, user, req) {
       weather,
       fuel: fuelCheck,
       hindiMessage,
+      farmerAlert: farmerAlert
+        ? {
+            whatsappNotified: farmerAlert.whatsappNotified,
+            farmerInAppNotified: farmerAlert.farmerInAppNotified,
+          }
+        : null,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});

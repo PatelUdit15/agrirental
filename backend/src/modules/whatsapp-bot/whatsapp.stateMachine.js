@@ -401,15 +401,25 @@ export async function processInboundWhatsAppMessage({
   const lower = rawInput.toLowerCase();
   const farmer = await findFarmerByPhone(phone);
 
+  // Remember the exact WhatsApp reply JID (@lid or @s.whatsapp.net) across restarts
+  const preservedJid = replyToJid || draft?._replyToJid || null;
+  if (preservedJid) {
+    draft = { ...(draft || {}), _replyToJid: preservedJid };
+  }
+
   // Persist the latest menu map after each prompt so numeric replies work seamlessly next turn
   const persistMenuIfNeeded = async () => {
-    if (!menuState.latestMap) return;
+    if (!menuState.latestMap && !preservedJid) return;
     const latestSession = await getSession(phone);
-    if (latestSession.step === 'IDLE') return;
+    const nextDraft = {
+      ...(latestSession.draft || {}),
+      ...(menuState.latestMap ? { _menuMap: menuState.latestMap } : {}),
+      ...(preservedJid ? { _replyToJid: preservedJid } : {}),
+    };
     await saveSession(phone, {
       language: latestSession.language,
       step: latestSession.step,
-      draft: { ...(latestSession.draft || {}), _menuMap: menuState.latestMap },
+      draft: nextDraft,
       lastMessageId: messageId,
     });
   };
@@ -829,7 +839,12 @@ export async function processInboundWhatsAppMessage({
         console.warn('[whatsapp-bot] Notification skipped:', err.message);
       });
 
-      await saveSession(phone, { language: lang, step: 'IDLE', draft: {}, lastMessageId: messageId });
+      await saveSession(phone, {
+        language: lang,
+        step: 'IDLE',
+        draft: preservedJid ? { _replyToJid: preservedJid } : {},
+        lastMessageId: messageId,
+      });
 
       await sender.text(
         [
