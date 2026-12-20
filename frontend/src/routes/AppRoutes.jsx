@@ -46,6 +46,7 @@ import OperatorJobDetailPage from '../pages/operator/OperatorJobDetailPage.jsx';
 import OmnichannelDashboardPage from '../pages/booking/OmnichannelDashboardPage.jsx';
 import GroupBulkBookingPage from '../pages/booking/GroupBulkBookingPage.jsx';
 import BookingSchedulerPage from '../pages/booking/BookingSchedulerPage.jsx';
+import BookingInvoicePage from '../pages/booking/BookingInvoicePage.jsx';
 import FarmerDashboardPage from '../pages/farmer/FarmerDashboardPage.jsx';
 import FarmerFieldsPage from '../pages/farmer/FarmerFieldsPage.jsx';
 import FarmerBookEquipmentPage from '../pages/farmer/FarmerBookEquipmentPage.jsx';
@@ -269,9 +270,9 @@ export function AppRoutes() {
         }
       />
 
-      {/* Finance & Accounting */}
+      {/* Omnichannel Onboarding & Intake (moved off /booking/dashboard so Command Center renders there) */}
       <Route
-        path="/booking/dashboard"
+        path="/booking/omnichannel"
         element={
           <ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}>
             <OmnichannelDashboardPage />
@@ -578,6 +579,7 @@ export function AppRoutes() {
       <Route path="/booking/reports" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER']}><BookingReportsPage /></ProtectedShell>} />
 
       {/* Rohit — Inventory Manager & Mechanic (All 22 Required Routes) */}
+      <Route path="/booking/bookings/:bookingId/invoice" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'ACCOUNTANT']}><BookingInvoicePage /></ProtectedShell>} />
       <Route path="/booking/communications" element={<ProtectedShell roles={['SUPER_ADMIN', 'BOOKING_MANAGER', 'FLEET_MANAGER', 'INVENTORY_MANAGER']}><CommunicationInboxPage /></ProtectedShell>} />
       <Route path="/inventory/dashboard" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><InventoryDashboardPage /></ProtectedShell>} />
       <Route path="/equipment" element={<ProtectedShell roles={['SUPER_ADMIN', 'INVENTORY_MANAGER', 'FLEET_MANAGER', 'MECHANIC']}><EquipmentListPage /></ProtectedShell>} />

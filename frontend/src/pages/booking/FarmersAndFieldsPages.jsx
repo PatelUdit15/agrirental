@@ -16,6 +16,7 @@ import {
   Modal,
   LoadingSkeleton,
   ErrorState,
+  AgriGeoMap,
 } from '../../components/shared/index.js';
 
 export function FarmersPage() {
@@ -425,18 +426,41 @@ export function FieldsPage() {
             <Select label="Road Access" value={form.roadAccessibility} onChange={(e) => setForm({ ...form, roadAccessibility: e.target.value })} options={[{ value: 'Good', label: 'Good (Direct Tractor)' }, { value: 'Narrow', label: 'Narrow Culvert' }, { value: 'Difficult After Rain', label: 'Difficult After Rain' }]} />
           </div>
 
-          <InteractivePolygonMapper
-            centerLat={Number(selectedVillage?.latitude || 22.9718)}
-            centerLng={Number(selectedVillage?.longitude || 75.8288)}
-            points={polyPoints}
-            setPoints={setPolyPoints}
-            onCalculated={handleCalcPolygon}
-          />
-          {polyStats && (
-            <div className="text-[12px] text-info">
-              Map estimated area: <strong>{polyStats.acres} acres</strong> ({polyStats.sqMetres} m² / {polyStats.hectares} ha) — Centroid: {polyStats.centroid.latitude}, {polyStats.centroid.longitude}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[13px] font-semibold text-ink">Draw Field Boundary on Real Map (OpenStreetMap)</div>
+              {polyPoints.length >= 3 && (
+                <Button type="button" size="sm" variant="outline" icon={Calculator} onClick={handleCalcPolygon}>
+                  Verify Area on Backend
+                </Button>
+              )}
             </div>
-          )}
+            <AgriGeoMap
+              center={[Number(selectedVillage?.latitude || 22.7196), Number(selectedVillage?.longitude || 75.8577)]}
+              zoom={selectedVillage?.latitude ? 14 : 11}
+              height={300}
+              editable
+              onPolygonChange={(geojson) => {
+                if (geojson?.coordinates?.[0]) {
+                  setPolyPoints(geojson.coordinates[0]);
+                } else {
+                  setPolyPoints([]);
+                  setPolyStats(null);
+                }
+              }}
+              onEntranceSelect={(coords) => {
+                setForm((f) => ({ ...f, entranceLat: coords.latitude, entranceLng: coords.longitude }));
+                toast.success(`Entrance marked: ${coords.latitude}, ${coords.longitude}`);
+              }}
+              entrance={form.entranceLat && form.entranceLng ? { latitude: form.entranceLat, longitude: form.entranceLng } : null}
+            />
+            {polyStats && (
+              <div className="rounded border border-info/30 bg-[#eff6ff]/60 px-3 py-2 text-[12px] text-ink">
+                <strong>Backend Verified Map Estimate:</strong> {polyStats.acres} acres ({polyStats.sqMetres} m² / {polyStats.hectares} ha) — Centroid: {polyStats.centroid.latitude}, {polyStats.centroid.longitude}
+                <span className="ml-2 text-muted">(Estimate only, not a certified land survey)</span>
+              </div>
+            )}
+          </div>
 
           <Textarea label="Access Instructions / Landmark" value={form.accessInstructions} onChange={(e) => setForm({ ...form, accessInstructions: e.target.value })} rows={2} />
           <div className="flex justify-end gap-2">

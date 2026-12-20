@@ -15,6 +15,7 @@ import {
   Modal,
   LoadingSkeleton,
   ErrorState,
+  AgriGeoMap,
 } from '../../components/shared/index.js';
 
 export default function BulkBookingPage() {
@@ -241,6 +242,30 @@ export default function BulkBookingPage() {
               </table>
             </div>
           )}
+
+          {bulkForm.items.length > 0 && (() => {
+            const allFields = allFieldsQ.data || [];
+            const markers = bulkForm.items
+              .map((it, i) => {
+                const fld = allFields.find((f) => f.id === it.fieldId);
+                const lat = fld?.latitude != null ? Number(fld.latitude) : fld?.village_lat != null ? Number(fld.village_lat) : null;
+                const lng = fld?.longitude != null ? Number(fld.longitude) : fld?.village_lng != null ? Number(fld.village_lng) : null;
+                return lat != null && lng != null
+                  ? { lat, lng, label: `#${i + 1} ${it.farmerName}`, kind: 'field', popup: `${it.fieldName} · ${it.estimatedQuantity} ac` }
+                  : null;
+              })
+              .filter(Boolean);
+            return markers.length > 0 ? (
+              <div className="space-y-1">
+                <div className="text-[12px] font-semibold text-ink">Selected Farmers' Fields Map ({markers.length} located)</div>
+                <AgriGeoMap markers={markers} height={240} />
+              </div>
+            ) : (
+              <div className="rounded border border-warning/30 bg-[#fef3c7]/40 px-3 py-2 text-[12px] text-muted">
+                No GPS coordinates configured for the selected fields yet. Add coordinates in Fields & Land Mapping to visualize the village cluster.
+              </div>
+            );
+          })()}
 
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setShowNewBulk(false)}>Cancel</Button>

@@ -12,6 +12,9 @@ import {
 import { estimateTravel } from './geoAndUnits.service.js';
 import { evaluateWeatherEligibility, estimateFuelReadiness, getEquipmentFuelConfig } from './weatherAndFuel.service.js';
 import { resolveApplicableRate } from './bookingCore.service.js';
+import { evaluateEquipmentCompatibility } from './compatibility.service.js';
+import { fetchHourlyOpenMeteoForecast, evaluateHourlyBookingWindow } from './weatherForecast.service.js';
+import { calculateRoadRoute } from './routing.service.js';
 import { Errors } from '../../shared/AppError.js';
 
 const TYPE_MAP_BY_KIND = {
@@ -24,14 +27,16 @@ const TYPE_MAP_BY_KIND = {
 };
 
 // Default configurable scoring weights (soft constraints never override hard constraints)
-const DEFAULT_WEIGHTS = {
+export const SCORING_WEIGHTS = Object.freeze({
   travelPenaltyPerKm: 2.0,
   fuelPenaltyPerL: 0.4,
   workloadPenaltyPerJob: 8.0,
   maintenanceSoonPenalty: 12.0,
   refuelRequiredPenalty: 25.0,
+  insufficientFuelPenalty: 60.0,
   sameVillageBonus: 15.0,
-};
+});
+const DEFAULT_WEIGHTS = SCORING_WEIGHTS;
 
 /**
  * Checks whether a half-open [startA, endA) overlaps [startB, endB).
@@ -225,6 +230,7 @@ export async function recommendAllocations({
   requestedEnd = null,
   includeLiveWeather = false,
   weights = DEFAULT_WEIGHTS,
+  _skipAlternatives = false,
 }) {
   const pool = getBookingPool();
   const client = await pool.connect();
@@ -252,10 +258,12 @@ export async function recommendAllocations({
       field = fRes.rows[0] || null;
     }
     const destVillageId = field?.village_id || villageId || null;
-    const destCoords = field?.latitude != null
-      ? { latitude: Number(field.latitude), longitude: Number(field.longitude) }
+    const destCoords = field?.entrance_lat != null && field?.entrance_lng != null
+      ? { latitude: Number(field.entrance_lat), longitude: Number(field.entrance_lng), source: 'FIELD_ENTRANCE' }
+      : field?.latitude != null
+      ? { latitude: Number(field.latitude), longitude: Number(field.longitude), source: 'FIELD_COORDS' }
       : field?.village_lat != null
-      ? { latitude: Number(field.village_lat), longitude: Number(field.village_lng) }
+      ? { latitude: Number(field.village_lat), longitude: Number(field.village_lng), source: 'VILLAGE_CENTER' }
       : null;
 
     // Duration estimation (separate productive duration from travel/prep)
@@ -276,7 +284,7 @@ export async function recommendAllocations({
     const reqStart = new Date(requestedStart);
     const reqEnd = requestedEnd ? new Date(requestedEnd) : new Date(reqStart.getTime() + durationMins * 60 * 1000);
 
-    // 1. Weather eligibility check
+    // 1. Weather eligibility check (DB rules + optional cached Open-Meteo hourly window)
     const weather = await evaluateWeatherEligibility({
       villageId: destVillageId,
       cropType: cropType || field?.crop_type,
@@ -284,6 +292,29 @@ export async function recommendAllocations({
       targetDate: reqStart.toISOString(),
       fetchLive: includeLiveWeather,
     }, client);
+
+    let hourlyWeather = null;
+    if (includeLiveWeather && destCoords) {
+      const forecast = await fetchHourlyOpenMeteoForecast({
+        latitude: destCoords.latitude,
+        longitude: destCoords.longitude,
+        forecastDays: 7,
+      });
+      hourlyWeather = evaluateHourlyBookingWindow({
+        forecast,
+        start: reqStart.toISOString(),
+        end: reqEnd.toISOString(),
+        serviceCode: svc.code,
+      });
+      if (hourlyWeather.decision === 'WEATHER_BLOCKED' && weather.decision !== 'WEATHER_BLOCKED') {
+        weather.decision = 'WEATHER_BLOCKED';
+        weather.eligible = false;
+        weather.reasons.push(...hourlyWeather.reasons.slice(0, 3));
+      } else if (hourlyWeather.decision === 'CAUTION' && weather.decision === 'SUITABLE') {
+        weather.decision = 'CAUTION';
+        weather.reasons.push(...hourlyWeather.reasons.slice(0, 2));
+      }
+    }
 
     const blockingReasons = [];
     if (weather.decision === 'WEATHER_BLOCKED') {
@@ -335,6 +366,7 @@ export async function recommendAllocations({
       const typeCode = TYPE_MAP_BY_KIND[primaryKind];
       const mRes = await client.query(
         `SELECT e.id, e."equipmentCode", e.name, e.condition::text AS condition, e."equipmentTypeId",
+                e.rated_hp, e.pto_rpm, e.hitch_type, e.hydraulic_flow_lpm,
                 et.code AS type_code, fc.home_village_id, fc.effective_travel_kmph
          FROM equipment e
          JOIN equipment_types et ON et.id = e."equipmentTypeId"
@@ -348,6 +380,7 @@ export async function recommendAllocations({
       // Custom service (e.g. SVC-THRESHER) without explicit service_resources: fallback to active HEAVY_MACHINEs
       const mRes = await client.query(
         `SELECT e.id, e."equipmentCode", e.name, e.condition::text AS condition, e."equipmentTypeId",
+                e.rated_hp, e.pto_rpm, e.hitch_type, e.hydraulic_flow_lpm,
                 et.code AS type_code, fc.home_village_id, fc.effective_travel_kmph
          FROM equipment e
          LEFT JOIN equipment_types et ON et.id = e."equipmentTypeId"
@@ -364,6 +397,7 @@ export async function recommendAllocations({
       const attTypeCode = TYPE_MAP_BY_KIND[attachmentKind];
       const aRes = await client.query(
         `SELECT e.id, e."equipmentCode", e.name, e.condition::text AS condition, e."equipmentTypeId",
+                e.min_required_hp, e.max_permitted_hp, e.required_pto_rpm, e.required_hitch_type, e.required_hydraulic_flow_lpm,
                 et.code AS type_code, fc.home_village_id
          FROM equipment e
          JOIN equipment_types et ON et.id = e."equipmentTypeId"
@@ -375,9 +409,12 @@ export async function recommendAllocations({
       attachmentCandidates = aRes.rows;
     }
 
-    // Load authoritative equipment compatibility table from Rohit
-    const compatRes = await client.query(`SELECT "primaryTypeId", "attachmentTypeId" FROM equipment_compatibility WHERE "isActive" = true`);
-    const compatSet = new Set(compatRes.rows.map((r) => `${r.primaryTypeId}:${r.attachmentTypeId}`));
+    // Load authoritative equipment compatibility table (including Phase C spec thresholds)
+    const compatRes = await client.query(
+      `SELECT "primaryTypeId", "attachmentTypeId", min_horsepower, required_pto_rpm, required_hitch_type
+       FROM equipment_compatibility WHERE "isActive" = true`
+    );
+    const compatMap = new Map(compatRes.rows.map((r) => [`${r.primaryTypeId}:${r.attachmentTypeId}`, r]));
 
     // 4. Filter primary machines through hard constraints & capture visibility for UI
     const eligiblePrimaries = [];
@@ -541,28 +578,78 @@ export async function recommendAllocations({
 
     // 7. Build & score ranked combinations (soft constraints), keeping top diverse combos first
     const recommendations = [];
+    const compatibilityRejections = [];
     const maxCombos = 8;
     const estChargeBase = standardRate != null ? roundNum(standardRate * qty, 2) : null;
+
+    // Collect explicit missing-data advisories for manager verification
+    const missingData = [];
+    if (!field) missingData.push('No registered field linked — verify field before confirmation.');
+    else {
+      if (field.latitude == null || field.longitude == null) missingData.push('Field GPS coordinates missing — using village/depot estimate.');
+      if (field.area_verified === false) missingData.push('Field area not yet verified.');
+    }
+    if (weather.decision === 'FORECAST_UNAVAILABLE' || weather.decision === 'UNKNOWN' || weather.source === 'NONE') {
+      missingData.push('Weather data unavailable — verify field conditions manually before confirmation.');
+    }
+    if (standardRate == null) missingData.push('Rental rate not configured for this service (Rate TBD).');
 
     const attList = attachmentKind ? eligibleAttachments : [null];
     const opList = needsOperator ? eligibleOperators : [null];
 
     for (const pm of eligiblePrimaries) {
       for (const att of attList) {
-        if (att && !compatSet.has(`${pm.equipmentTypeId}:${att.equipmentTypeId}`)) {
-          continue; // Hard compatibility check against Rohit's equipment_compatibility table!
+        let compatResult = null;
+        if (att) {
+          const compatRule = compatMap.get(`${pm.equipmentTypeId}:${att.equipmentTypeId}`) || null;
+          compatResult = evaluateEquipmentCompatibility({ primary: pm, attachment: att, compatRule });
+          if (compatResult.status === 'INCOMPATIBLE') {
+            compatibilityRejections.push(`${pm.equipmentCode} + ${att.equipmentCode}: ${compatResult.reasons.join('; ')}`);
+            continue; // Hard rejection via Phase C specification compatibility engine
+          }
+          if (compatResult.status === 'SPECIFICATION_VERIFICATION_REQUIRED') {
+            compatibilityRejections.push(`${pm.equipmentCode} + ${att.equipmentCode} [VERIFY]: ${compatResult.reasons.join('; ')}`);
+          }
         }
         for (const op of opList) {
-          // Score calculation (higher is better)
-          let score = 100;
+          // Deterministic explainable score breakdown (higher is better)
           const distKm = pm.tt.travelBefore.distanceKm;
-          score -= distKm * weights.travelPenaltyPerKm;
-          if (pm.fuel.totalEstimatedFuelL) score -= pm.fuel.totalEstimatedFuelL * weights.fuelPenaltyPerL;
-          if (op) score -= (op.jobs_today || 0) * weights.workloadPenaltyPerJob;
-          if (pm.maint.warning) score -= weights.maintenanceSoonPenalty;
-          if (pm.fuel.status === 'REFUEL_REQUIRED') score -= weights.refuelRequiredPenalty;
-          if (pm.fuel.status === 'INSUFFICIENT_FUEL') score -= 60;
-          if (distKm <= 2.5) score += weights.sameVillageBonus;
+          const base = 100;
+          const travelPenalty = roundNum(-(distKm * weights.travelPenaltyPerKm), 2);
+          const fuelPenalty = pm.fuel.totalEstimatedFuelL ? roundNum(-(pm.fuel.totalEstimatedFuelL * weights.fuelPenaltyPerL), 2) : 0;
+          const workloadPenalty = op ? roundNum(-((op.jobs_today || 0) * weights.workloadPenaltyPerJob), 2) : 0;
+          const maintenancePenalty = pm.maint.warning ? -weights.maintenanceSoonPenalty : 0;
+          const refuelPenalty = pm.fuel.status === 'REFUEL_REQUIRED' ? -weights.refuelRequiredPenalty : 0;
+          const insufficientFuelPenalty = pm.fuel.status === 'INSUFFICIENT_FUEL' ? -(weights.insufficientFuelPenalty || 60) : 0;
+          const sameVillageBonus = distKm <= 2.5 ? weights.sameVillageBonus : 0;
+          const score = roundNum(
+            base + travelPenalty + fuelPenalty + workloadPenalty + maintenancePenalty + refuelPenalty + insufficientFuelPenalty + sameVillageBonus,
+            2
+          );
+          const scoreBreakdown = {
+            base,
+            travelPenalty,
+            fuelPenalty,
+            workloadPenalty,
+            maintenancePenalty,
+            refuelPenalty,
+            insufficientFuelPenalty,
+            sameVillageBonus,
+            total: score,
+          };
+          const hardConstraints = {
+            compatibility: att ? (compatResult?.status === 'SPECIFICATION_VERIFICATION_REQUIRED' ? 'WARN' : 'PASS') : 'NOT_REQUIRED',
+            maintenance: pm.maint.eligible ? (pm.maint.warning ? 'WARN' : 'PASS') : 'FAIL',
+            scheduleAndTravel: pm.tt.feasible ? 'PASS' : 'FAIL',
+            fuel: pm.fuel.status === 'INSUFFICIENT_FUEL' ? 'FAIL' : pm.fuel.status === 'REFUEL_REQUIRED' ? 'WARN' : 'PASS',
+            weather:
+              weather.decision === 'WEATHER_BLOCKED'
+                ? 'FAIL'
+                : weather.decision === 'CAUTION' || weather.decision === 'FORECAST_UNAVAILABLE' || weather.decision === 'WEATHER_WARNING' || weather.decision === 'UNKNOWN'
+                ? 'WARN'
+                : 'PASS',
+            operatorQualification: op ? 'PASS' : needsOperator ? 'FAIL' : 'NOT_REQUIRED',
+          };
 
           const explanationParts = [
             `All hard constraints satisfied (${pm.equipmentCode}${att ? ` + ${att.equipmentCode}` : ''}${op ? ` + ${op.code}` : ''}).`,
@@ -579,7 +666,10 @@ export async function recommendAllocations({
           ];
 
           recommendations.push({
-            score: roundNum(score, 2),
+            score,
+            scoreBreakdown,
+            hardConstraints,
+            missingData,
             primaryEquipment: { id: pm.id, code: pm.equipmentCode, name: pm.name, typeCode: pm.type_code, maintenance: pm.maint },
             attachmentEquipment: att ? { id: att.id, code: att.equipmentCode, name: att.name, typeCode: att.type_code } : null,
             operator: op ? { id: op.id, code: op.code, name: op.full_name, jobsToday: op.jobs_today } : null,
@@ -607,6 +697,10 @@ export async function recommendAllocations({
       }
     }
 
+    if (compatibilityRejections.length > 0 && recommendations.length === 0) {
+      blockingReasons.push(`Incompatible tractor/attachment pairs rejected: ${compatibilityRejections.slice(0, 3).join(' | ')}`);
+    }
+
     recommendations.sort((a, b) => b.score - a.score);
 
     // Diversify top picks across different tractors/attachments so manager sees varied machines+operators
@@ -630,12 +724,84 @@ export async function recommendAllocations({
       if (r.includes('Earliest valid start:')) alternativeSuggestions.push(r);
     }
 
+    // Proactively probe real feasible alternative time slots when blocked or empty
+    const alternativeSlots = [];
+    if (!_skipAlternatives && (diverseTop.length === 0 || weather.decision === 'WEATHER_BLOCKED')) {
+      const candidateOffsets = [
+        { label: '+3 hours', start: new Date(reqStart.getTime() + 3 * 3600 * 1000) },
+        { label: 'Next day 08:00 IST', start: new Date(reqStart.getTime() + 24 * 3600 * 1000) },
+        { label: '+2 days 08:00 IST', start: new Date(reqStart.getTime() + 48 * 3600 * 1000) },
+      ];
+      for (const cand of candidateOffsets) {
+        if (cand.label.includes('IST')) {
+          const istMs = cand.start.getTime() + 5.5 * 3600 * 1000;
+          const d = new Date(istMs);
+          d.setUTCHours(8, 0, 0, 0);
+          cand.start = new Date(d.getTime() - 5.5 * 3600 * 1000);
+        }
+        const candEnd = new Date(cand.start.getTime() + durationMins * 60 * 1000);
+        const alt = await recommendAllocations({
+          serviceId,
+          fieldId,
+          villageId,
+          cropType,
+          estimatedQuantity,
+          requestedStart: cand.start.toISOString(),
+          requestedEnd: candEnd.toISOString(),
+          includeLiveWeather: false,
+          weights,
+          _skipAlternatives: true,
+        });
+        if (alt.feasible && alt.recommendations.length > 0) {
+          const best = alt.recommendations[0];
+          alternativeSlots.push({
+            label: cand.label,
+            requestedStart: cand.start.toISOString(),
+            requestedEnd: candEnd.toISOString(),
+            topScore: best.score,
+            primaryCode: best.primaryEquipment.code,
+            attachmentCode: best.attachmentEquipment?.code || null,
+            operatorName: best.operator?.name || null,
+            weatherDecision: alt.weather.decision,
+          });
+        }
+        if (alternativeSlots.length >= 3) break;
+      }
+    }
+
+    // Compute cached route preview for the top recommended origin -> field destination
+    let routePreview = null;
+    if (destCoords && diverseTop[0]) {
+      const originVillageId = diverseTop[0].previousJob?.field_village_id || diverseTop[0].primaryEquipment?.home_village_id || null;
+      let originCoords = diverseTop[0].previousJob?.field_lat != null
+        ? { latitude: Number(diverseTop[0].previousJob.field_lat), longitude: Number(diverseTop[0].previousJob.field_lng) }
+        : null;
+      if (!originCoords && originVillageId) {
+        const vRes = await client.query(`SELECT latitude, longitude FROM villages WHERE id = $1::uuid`, [originVillageId]);
+        if (vRes.rows[0]?.latitude != null) {
+          originCoords = { latitude: Number(vRes.rows[0].latitude), longitude: Number(vRes.rows[0].longitude) };
+        }
+      }
+      if (originCoords) {
+        routePreview = await calculateRoadRoute({
+          origin: originCoords,
+          destination: destCoords,
+          effectiveTravelKmph: Number(diverseTop[0].travelBefore?.effectiveTravelKmph || 20),
+        });
+      }
+    }
+
     return {
       service: { id: svc.id, code: svc.code, name: svc.name, billingUnit: svc.billing_unit, standardRate: svc.standard_rate, includesOperator: svc.includes_operator, includesFuel: svc.includes_fuel, defaultDeposit: svc.default_deposit_amount },
       rateSummary: { standardRate, billingUnit: svc.billing_unit, quantity: qty, estimatedCharge: estChargeBase, includesOperator: Boolean(svc.includes_operator), includesFuel: Boolean(svc.includes_fuel) },
       estimatedDuration: { productiveHours, durationMins, prepMinutes, isConfigurableAssumption: true },
       requestedWindow: { start: reqStart.toISOString(), end: reqEnd.toISOString() },
+      destinationCoords: destCoords,
+      routePreview,
+      scoringWeights: weights,
+      missingData,
       weather,
+      hourlyWeather,
       feasible: diverseTop.length > 0 && weather.decision !== 'WEATHER_BLOCKED',
       recommendations: diverseTop,
       availablePrimaries: eligiblePrimaries.map((p) => ({ id: p.id, code: p.equipmentCode, name: p.name, typeCode: p.type_code, fuelStatus: p.fuel?.status, currentEstimatedL: p.fuel?.currentEstimatedL })),
@@ -646,9 +812,11 @@ export async function recommendAllocations({
       allOperators,
       blockingReasons,
       alternativeSuggestions: alternativeSuggestions.slice(0, 4),
+      alternativeSlots,
       rejectionsSummary: {
         primary: primaryRejections.slice(0, 5),
         attachment: attRejections.slice(0, 5),
+        compatibility: compatibilityRejections.slice(0, 5),
         operator: opRejections.slice(0, 5),
       },
     };
@@ -817,17 +985,35 @@ export async function createOrConfirmBooking(payload, user, req) {
       travelBeforeMins = pmTT.travelBefore.travelMinutes;
       travelAfterMins = pmTT.travelAfter?.travelMinutes || 0;
 
-      // Validate compatibility if attachment supplied
+      // Validate compatibility (type pair + HP/PTO/hitch/hydraulic specs) if attachment supplied
       if (payload.attachmentEquipmentId) {
-        const pmEq = await client.query(`SELECT "equipmentTypeId", "equipmentCode", name FROM equipment WHERE id = $1::uuid`, [payload.primaryEquipmentId]);
-        const attEq = await client.query(`SELECT "equipmentTypeId", "equipmentCode", name FROM equipment WHERE id = $1::uuid`, [payload.attachmentEquipmentId]);
+        const pmEq = await client.query(
+          `SELECT e."equipmentTypeId", e."equipmentCode", e.name, e.rated_hp, e.pto_rpm, e.hitch_type, e.hydraulic_flow_lpm, et.code AS type_code
+           FROM equipment e JOIN equipment_types et ON et.id = e."equipmentTypeId" WHERE e.id = $1::uuid`,
+          [payload.primaryEquipmentId]
+        );
+        const attEq = await client.query(
+          `SELECT e."equipmentTypeId", e."equipmentCode", e.name, e.min_required_hp, e.max_permitted_hp, e.required_pto_rpm, e.required_hitch_type, e.required_hydraulic_flow_lpm, et.code AS type_code
+           FROM equipment e JOIN equipment_types et ON et.id = e."equipmentTypeId" WHERE e.id = $1::uuid`,
+          [payload.attachmentEquipmentId]
+        );
         if (!attEq.rows.length) throw Errors.notFound('Attachment equipment not found');
         const compat = await client.query(
-          `SELECT 1 FROM equipment_compatibility WHERE "primaryTypeId" = $1::uuid AND "attachmentTypeId" = $2::uuid AND "isActive" = true LIMIT 1`,
+          `SELECT "primaryTypeId", "attachmentTypeId", min_horsepower, required_pto_rpm, required_hitch_type
+           FROM equipment_compatibility WHERE "primaryTypeId" = $1::uuid AND "attachmentTypeId" = $2::uuid AND "isActive" = true LIMIT 1`,
           [pmEq.rows[0].equipmentTypeId, attEq.rows[0].equipmentTypeId]
         );
-        if (!compat.rows.length) {
-          throw Errors.conflict(`Incompatible equipment pairing: ${pmEq.rows[0].equipmentCode} cannot be paired with ${attEq.rows[0].equipmentCode}.`, 'INCOMPATIBLE_EQUIPMENT');
+        const specCheck = evaluateEquipmentCompatibility({
+          primary: pmEq.rows[0],
+          attachment: attEq.rows[0],
+          compatRule: compat.rows[0] || null,
+        });
+        if (specCheck.status === 'INCOMPATIBLE') {
+          throw Errors.conflict(
+            `Incompatible equipment pairing: ${specCheck.reasons.join(' ')}`,
+            'INCOMPATIBLE_EQUIPMENT',
+            { compatibility: specCheck }
+          );
         }
         const attMaint = await evaluateMaintenanceEligibility(client, payload.attachmentEquipmentId, 0);
         if (!attMaint.eligible) throw Errors.conflict(attMaint.reason, 'ATTACHMENT_UNAVAILABLE');

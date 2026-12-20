@@ -129,15 +129,18 @@ export async function evaluateWeatherEligibility({
     }
   }
 
-  // Flag severe manual weather record overlapping targetDate
-  if (latestObs && latestObs.impact_level === 'SEVERE') {
-    const tMs = targetDate ? new Date(targetDate).getTime() : Date.now();
-    const fromMs = latestObs.affected_from ? new Date(latestObs.affected_from).getTime() : null;
-    const toMs = latestObs.affected_to ? new Date(latestObs.affected_to).getTime() : null;
-    const overlaps = fromMs && toMs ? (tMs >= fromMs && tMs <= toMs) : false;
-    if (overlaps) {
-      decision = 'WEATHER_BLOCKED';
-      reasons.push(`Severe weather alert (${latestObs.condition}, ${latestObs.rainfall_mm} mm) overlaps requested schedule window.`);
+  // Flag ANY severe manual weather record overlapping targetDate (not just rows[0])
+  const tMs = targetDate ? new Date(targetDate).getTime() : Date.now();
+  for (const obs of obsRes.rows) {
+    if (obs.impact_level === 'SEVERE') {
+      const fromMs = obs.affected_from ? new Date(obs.affected_from).getTime() : null;
+      const toMs = obs.affected_to ? new Date(obs.affected_to).getTime() : null;
+      const overlaps = fromMs && toMs ? (tMs >= fromMs && tMs <= toMs) : false;
+      if (overlaps) {
+        decision = 'WEATHER_BLOCKED';
+        reasons.push(`Severe weather alert (${obs.condition}, ${obs.rainfall_mm} mm) overlaps requested schedule window.`);
+        break;
+      }
     }
   }
 

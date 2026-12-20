@@ -56,6 +56,12 @@ export default function BookingDashboardPage() {
     staleTime: 60_000,
   });
 
+  const healthQ = useQuery({
+    queryKey: ['system-health'],
+    queryFn: () => unwrap(api.get('/health')),
+    staleTime: 60_000,
+  });
+
   const dashQ = useQuery({
     queryKey: ['booking-dashboard', filters],
     queryFn: () => {
@@ -94,6 +100,20 @@ export default function BookingDashboardPage() {
           </div>
         }
       />
+
+      {/* Compact Read-Only Integration Health Bar */}
+      {healthQ.data && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-card border border-border bg-white px-4 py-2.5 text-[11px]">
+          <span className="font-semibold text-ink">System Health:</span>
+          <StatusBadge status={healthQ.data.database === 'connected' ? 'ACTIVE' : 'CRITICAL'} label={`DB: ${healthQ.data.database}`} />
+          <StatusBadge status="ACTIVE" label="Map: OSM Street" />
+          <StatusBadge status="ACTIVE" label="Weather: Open-Meteo" />
+          <StatusBadge status="PENDING" label="Routing: ORS / Fallback" />
+          <StatusBadge status={healthQ.data.integrations?.udit_booking_fleet ? 'ACTIVE' : 'PENDING'} label="Booking/Fleet" />
+          <StatusBadge status={healthQ.data.integrations?.rohit_assets_maintenance ? 'ACTIVE' : 'PENDING'} label="Assets/Maint" />
+          <StatusBadge status={healthQ.data.integrations?.ritesh_operator ? 'ACTIVE' : 'PENDING'} label="Operator" />
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="mb-5 grid grid-cols-1 gap-3 rounded-card border border-border bg-card p-4 sm:grid-cols-2 lg:grid-cols-5">

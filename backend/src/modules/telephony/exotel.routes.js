@@ -13,6 +13,21 @@ import {
   getCommunicationInbox,
   updateCallbackTask,
 } from './exotel.service.js';
+import {
+  getTwilioVoiceConfigStatus,
+  listVoiceInquiries,
+  listVoiceSessions,
+  createManagerVoiceSession,
+  reviewVoiceInquiry,
+  getSessionTwimlPreview,
+} from './twilioVoiceSession.service.js';
+import {
+  getTwilioSmsConfigStatus,
+  previewSmsMessage,
+  sendAuthorizedTwilioSms,
+  listSmsHistory,
+  refreshSmsDeliveryStatus,
+} from './twilioSms.service.js';
 
 // Public Exotel webhook router (mounted at /api/webhooks/exotel)
 export const exotelWebhookRouter = express.Router();
@@ -85,5 +100,118 @@ telephonyApiRouter.patch(
   asyncHandler(async (req, res) => {
     const updated = await updateCallbackTask(req.params.id, req.body || {}, req.user);
     sendSuccess(res, updated, 'Callback task updated');
+  })
+);
+
+// Twilio Voice Phase 2 Booking Manager endpoints
+telephonyApiRouter.get(
+  '/twilio-voice/status',
+  BOOKING_ACCESS,
+  asyncHandler(async (req, res) => {
+    sendSuccess(res, getTwilioVoiceConfigStatus(req), 'Twilio Voice status loaded');
+  })
+);
+
+telephonyApiRouter.get(
+  '/twilio-voice/inquiries',
+  BOOKING_ACCESS,
+  asyncHandler(async (req, res) => {
+    const rows = await listVoiceInquiries({ limit: req.query.limit });
+    sendSuccess(res, rows, 'Twilio Voice inquiries loaded');
+  })
+);
+
+telephonyApiRouter.get(
+  '/twilio-voice/sessions',
+  BOOKING_ACCESS,
+  asyncHandler(async (req, res) => {
+    const rows = await listVoiceSessions({ limit: req.query.limit });
+    sendSuccess(res, rows, 'Twilio Voice sessions loaded');
+  })
+);
+
+telephonyApiRouter.post(
+  '/twilio-voice/sessions',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.BOOKING_MANAGER),
+  asyncHandler(async (req, res) => {
+    const result = await createManagerVoiceSession({
+      ...(req.body || {}),
+      user: req.user,
+      req,
+    });
+    sendSuccess(res, result, 'Console-assisted voice session authorized', 201);
+  })
+);
+
+telephonyApiRouter.patch(
+  '/twilio-voice/inquiries/:id',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.BOOKING_MANAGER),
+  asyncHandler(async (req, res) => {
+    const updated = await reviewVoiceInquiry(req.params.id, req.body || {}, req.user);
+    sendSuccess(res, updated, 'Voice inquiry updated');
+  })
+);
+
+telephonyApiRouter.get(
+  '/twilio-voice/sessions/:id/twiml-preview',
+  BOOKING_ACCESS,
+  asyncHandler(async (req, res) => {
+    const preview = await getSessionTwimlPreview(req.params.id);
+    sendSuccess(res, preview, 'Voice notification preview generated');
+  })
+);
+
+// Twilio SMS Integration APIs
+telephonyApiRouter.get(
+  '/sms/status',
+  BOOKING_ACCESS,
+  asyncHandler(async (_req, res) => {
+    sendSuccess(res, getTwilioSmsConfigStatus(), 'Twilio SMS configuration status loaded');
+  })
+);
+
+telephonyApiRouter.get(
+  '/sms/history',
+  BOOKING_ACCESS,
+  asyncHandler(async (req, res) => {
+    const rows = await listSmsHistory({ limit: req.query.limit, status: req.query.status });
+    sendSuccess(res, rows, 'Twilio SMS history loaded');
+  })
+);
+
+telephonyApiRouter.post(
+  '/sms/preview',
+  BOOKING_ACCESS,
+  asyncHandler(async (req, res) => {
+    const preview = previewSmsMessage(req.body || {});
+    sendSuccess(res, preview, 'SMS preview generated');
+  })
+);
+
+telephonyApiRouter.post(
+  '/sms/send',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.BOOKING_MANAGER),
+  asyncHandler(async (req, res) => {
+    const result = await sendAuthorizedTwilioSms({ ...(req.body || {}), user: req.user });
+    const code = result.accepted || result.deduplicated ? 200 : 502;
+    sendSuccess(
+      res,
+      result,
+      result.deduplicated
+        ? 'Duplicate SMS prevented'
+        : result.accepted
+        ? 'SMS submitted to Twilio (not yet marked delivered)'
+        : 'Twilio rejected SMS request',
+      code
+    );
+  })
+);
+
+telephonyApiRouter.post(
+  '/sms/:id/refresh-status',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.BOOKING_MANAGER),
+  asyncHandler(async (req, res) => {
+    const updated = await refreshSmsDeliveryStatus(req.params.id);
+    sendSuccess(res, updated, 'SMS delivery status refreshed from Twilio');
   })
 );

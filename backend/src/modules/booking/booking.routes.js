@@ -6,6 +6,22 @@ import { sendSuccess } from '../../shared/apiResponse.js';
 import { Errors } from '../../shared/AppError.js';
 import { ROLES } from '../../config/constants.js';
 import {
+  buildBookingConfirmationSmsMessages,
+  sendBookingConfirmationSms,
+} from '../telephony/twilioSms.service.js';
+import {
+  fetchHourlyOpenMeteoForecast,
+  evaluateHourlyBookingWindow,
+} from './weatherForecast.service.js';
+import { calculateRoadRoute } from './routing.service.js';
+import { evaluateEquipmentCompatibility } from './compatibility.service.js';
+import {
+  transitionBookingStage,
+  completeBookingWithInstantInvoice,
+  getBookingInvoiceWithContext,
+  generateBookingInvoicePdfBuffer,
+} from './bookingLifecycleInvoice.service.js';
+import {
   convertAreaToAcres,
   listUnitConversions,
   upsertUnitConversion,
@@ -48,6 +64,7 @@ import {
   getBookingHindiMessage,
 } from './bookingCore.service.js';
 import {
+  SCORING_WEIGHTS,
   recommendAllocations,
   createOrConfirmBooking,
   listBookings,
@@ -193,6 +210,8 @@ const fieldSchema = z.object({
   cropType: z.string().optional().nullable(),
   latitude: z.coerce.number().min(-90).max(90).optional().nullable(),
   longitude: z.coerce.number().min(-180).max(180).optional().nullable(),
+  entranceLat: z.coerce.number().min(-90).max(90).optional().nullable(),
+  entranceLng: z.coerce.number().min(-180).max(180).optional().nullable(),
   accessInstructions: z.string().optional().nullable(),
   soilType: z.string().optional().nullable(),
   irrigationStatus: z.string().optional().nullable(),
@@ -496,7 +515,25 @@ router.post('/bookings/:id/promote', requireRoles(...BOOKING_WRITE_ROLES), ah(as
     );
     await client.query(`UPDATE booking_queue SET status = 'CONFIRMED'::"QueueStatus", updated_at = NOW() WHERE booking_id = $1::uuid`, [detail.id]);
     await client.query('COMMIT');
-    return sendSuccess(res, { promoted: true, bookingCode: detail.code, allocated: match }, 'Booking promoted and confirmed');
+
+    // Non-blocking booking confirmation SMS hook (disabled by default via TWILIO_SMS_AUTO_SEND=false).
+    // SMS failures MUST NEVER cancel or roll back the committed confirmed booking.
+    let smsResult = { skipped: true, reason: 'AUTO_SEND_DISABLED' };
+    try {
+      const confirmedDetail = await getBookingDetail(detail.id);
+      smsResult = await sendBookingConfirmationSms({
+        booking: confirmedDetail,
+        consentConfirmed: Boolean(req.body?.smsConsentConfirmed),
+        language: req.body?.language === 'en' ? 'en' : 'hi',
+        user: req.user,
+        isAutoTrigger: true,
+      });
+    } catch (smsErr) {
+      console.warn('[booking-confirm-sms] Non-blocking SMS hook warning:', smsErr.message);
+      smsResult = { skipped: true, error: smsErr.message };
+    }
+
+    return sendSuccess(res, { promoted: true, bookingCode: detail.code, allocated: match, smsResult }, 'Booking promoted and confirmed');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     if (err.code === '23P01') throw Errors.conflict('Concurrent conflict while promoting booking.', 'CONCURRENT_DOUBLE_BOOKING');
@@ -504,6 +541,116 @@ router.post('/bookings/:id/promote', requireRoles(...BOOKING_WRITE_ROLES), ah(as
   } finally {
     client.release();
   }
+}));
+
+// GET /api/v1/booking/weather/hourly-forecast — real cached Open-Meteo hourly forecast + booking-window evaluation
+router.get('/weather/hourly-forecast', requireRoles(...BOOKING_READ_ROLES), ah(async (req, res) => {
+  const latitude = Number(req.query.latitude);
+  const longitude = Number(req.query.longitude);
+  const forecast = await fetchHourlyOpenMeteoForecast({ latitude, longitude, forecastDays: req.query.days || 7 });
+  const evaluation =
+    req.query.start && req.query.end
+      ? evaluateHourlyBookingWindow({
+          forecast,
+          start: req.query.start,
+          end: req.query.end,
+          serviceCode: req.query.serviceCode || null,
+        })
+      : null;
+  return sendSuccess(res, { forecast, evaluation }, 'Hourly weather forecast loaded');
+}));
+
+// POST /api/v1/booking/routing/calculate — road-network routing abstraction (ORS free tier or conservative Haversine fallback)
+router.post('/routing/calculate', requireRoles(...BOOKING_READ_ROLES), ah(async (req, res) => {
+  const { origin, destination, profile, effectiveTravelKmph } = req.body || {};
+  const result = await calculateRoadRoute({ origin, destination, profile, effectiveTravelKmph });
+  return sendSuccess(res, result, 'Route calculation completed');
+}));
+
+// POST /api/v1/booking/compatibility/check — deterministic HP/PTO/hitch/hydraulic/type compatibility check
+router.post('/compatibility/check', requireRoles(...BOOKING_READ_ROLES), ah(async (req, res) => {
+  const { primary, attachment, compatRule, requireTypeRule } = req.body || {};
+  const result = evaluateEquipmentCompatibility({ primary, attachment, compatRule, requireTypeRule });
+  return sendSuccess(res, result, 'Compatibility evaluated');
+}));
+
+// GET /api/v1/booking/scoring-config — transparent deterministic recommendation weights
+router.get('/scoring-config', requireRoles(...BOOKING_READ_ROLES), ah(async (_req, res) => {
+  return sendSuccess(
+    res,
+    {
+      weights: SCORING_WEIGHTS,
+      note: 'Soft preferences rank feasible candidates only; hard constraints (compatibility, maintenance, overlaps, travel buffers, fuel shortage, weather blocks) are never bypassed by score.',
+    },
+    'Scoring configuration loaded'
+  );
+}));
+
+// POST /api/v1/booking/bookings/:id/stage — validated operational lifecycle transition with safety gates
+router.post('/bookings/:id/stage', requireRoles(...BOOKING_WRITE_ROLES), ah(async (req, res) => {
+  const updated = await transitionBookingStage(req.params.id, req.body || {}, req.user, req);
+  return sendSuccess(res, updated, `Booking stage moved to ${updated.booking_stage}`);
+}));
+
+// POST /api/v1/booking/bookings/:id/complete-and-invoice — actual completion + instant decimal-safe Prisma Invoice
+router.post('/bookings/:id/complete-and-invoice', requireRoles(...BOOKING_WRITE_ROLES), ah(async (req, res) => {
+  const result = await completeBookingWithInstantInvoice(req.params.id, req.body || {}, req.user, req);
+  return sendSuccess(
+    res,
+    result,
+    result.deduplicated
+      ? 'Existing invoice returned (duplicate completion prevented)'
+      : result.invoicePending
+      ? 'Work completed; invoice pending rate configuration'
+      : `Work completed and invoice ${result.invoice.invoiceNumber} generated`,
+    result.deduplicated ? 200 : 201
+  );
+}));
+
+// GET /api/v1/booking/bookings/:id/invoice — booking-scoped read-only Prisma Invoice + booking context
+router.get('/bookings/:id/invoice', requireRoles(...BOOKING_READ_ROLES), ah(async (req, res) => {
+  const data = await getBookingInvoiceWithContext(req.params.id);
+  return sendSuccess(res, data, data ? 'Booking invoice loaded' : 'No invoice generated yet');
+}));
+
+// GET /api/v1/booking/bookings/:id/invoice/pdf — real downloadable A4 PDF from persisted invoice snapshot
+router.get('/bookings/:id/invoice/pdf', requireRoles(...BOOKING_READ_ROLES), ah(async (req, res) => {
+  const { buffer, invoiceNumber } = await generateBookingInvoicePdfBuffer(req.params.id);
+  const safeName = `${String(invoiceNumber || 'invoice').replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.status(200).send(buffer);
+}));
+
+// GET /api/v1/booking/bookings/:id/sms-preview — exact 7-field Hindi/English booking confirmation preview
+router.get('/bookings/:id/sms-preview', requireRoles(...BOOKING_READ_ROLES), ah(async (req, res) => {
+  const detail = await getBookingDetail(req.params.id);
+  const lang = req.query.lang === 'en' ? 'en' : 'hi';
+  return sendSuccess(res, buildBookingConfirmationSmsMessages(detail, lang), 'Booking confirmation SMS preview loaded');
+}));
+
+// POST /api/v1/booking/bookings/:id/send-confirmation-sms — manager-authorized confirmation SMS (deduplicated per booking)
+router.post('/bookings/:id/send-confirmation-sms', requireRoles(...BOOKING_WRITE_ROLES), ah(async (req, res) => {
+  const detail = await getBookingDetail(req.params.id);
+  const result = await sendBookingConfirmationSms({
+    booking: detail,
+    consentConfirmed: Boolean(req.body?.consentConfirmed),
+    language: req.body?.language === 'en' ? 'en' : 'hi',
+    user: req.user,
+    isAutoTrigger: false,
+  });
+  const code = result.accepted || result.deduplicated ? 200 : 502;
+  return sendSuccess(
+    res,
+    result,
+    result.deduplicated
+      ? 'Duplicate booking confirmation SMS prevented'
+      : result.accepted
+      ? 'Booking confirmation SMS submitted to Twilio (not yet marked delivered)'
+      : 'Twilio rejected booking confirmation SMS',
+    code
+  );
 }));
 
 export default router;

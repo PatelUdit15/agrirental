@@ -63,9 +63,11 @@ export function getExotelConfigStatus() {
     webhookAuthConfigured,
     webhookAuthMode: process.env.EXOTEL_WEBHOOK_TOKEN?.trim()
       ? 'TOKEN'
-      : process.env.EXOTEL_WEBHOOK_USER?.trim()
+      : process.env.EXOTEL_WEBHOOK_USER?.trim() && process.env.EXOTEL_WEBHOOK_PASS?.trim()
       ? 'BASIC_AUTH'
-      : 'OPEN_DEV',
+      : process.env.EXOTEL_ALLOW_DEV_UNSIGNED === 'true'
+      ? 'LOCAL_DEV_OPT_IN'
+      : 'DISABLED_FAIL_CLOSED',
     publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || null,
     exotelPhoneNumber: process.env.EXOTEL_PHONE_NUMBER?.trim() || null,
     webhookPaths: {
@@ -135,15 +137,30 @@ export function verifyExotelWebhookAuth(req, res, next) {
     return next();
   }
 
-  if (env.NODE_ENV === 'production') {
-    return res.status(503).json({
-      success: false,
-      code: 'WEBHOOK_AUTH_NOT_CONFIGURED',
-      message: 'Configure EXOTEL_WEBHOOK_TOKEN or EXOTEL_WEBHOOK_USER/EXOTEL_WEBHOOK_PASS in production.',
-    });
+  // Fail closed by default so public tunnels (e.g. ngrok) can NEVER mutate DB records without auth.
+  // Allow unsigned requests ONLY when explicitly opted in for direct localhost dev (no proxy headers).
+  const allowLocalDev =
+    env.NODE_ENV !== 'production' && process.env.EXOTEL_ALLOW_DEV_UNSIGNED === 'true';
+  const remoteAddr = String(req.socket?.remoteAddress || '');
+  const isLoopback =
+    remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+  const hasProxyHeader = Boolean(
+    req.headers['x-forwarded-for'] ||
+      req.headers['x-forwarded-host'] ||
+      req.headers['x-real-ip'] ||
+      req.headers['forwarded']
+  );
+
+  if (allowLocalDev && isLoopback && !hasProxyHeader) {
+    return next();
   }
 
-  return next();
+  return res.status(503).json({
+    success: false,
+    code: 'WEBHOOK_AUTH_NOT_CONFIGURED',
+    message:
+      'Exotel webhook authentication is not configured. Set EXOTEL_WEBHOOK_TOKEN (or EXOTEL_WEBHOOK_USER/EXOTEL_WEBHOOK_PASS) before accepting webhook requests.',
+  });
 }
 
 function extractExotelParams(req) {

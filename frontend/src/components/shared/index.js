@@ -24,3 +24,5 @@ export {
   DateRangePicker,
   ChartCard,
 } from './data.jsx';
+
+export { default as AgriGeoMap } from './AgriGeoMap.jsx';

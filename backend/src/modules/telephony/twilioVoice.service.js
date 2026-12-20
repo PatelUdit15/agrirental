@@ -63,6 +63,85 @@ export function verifyTwilioVoiceSignature(req, res, next) {
   return next();
 }
 
+const CALL_SID_RE = /^CA[0-9a-f]{32}$/i;
+
+/**
+ * Dual-mode Twilio Voice verifier for multi-stage IVR endpoints:
+ *   Mode A: Official `X-Twilio-Signature` HMAC validation (`twilio.validateRequest`).
+ *   Mode B: When Twilio's free-trial Custom TwiML proxy (`TwilioProxy/1.1`) omits the
+ *           signature header, independently verifies the live 128-bit CallSid directly
+ *           against Twilio's authenticated Calls REST API and binds the caller/recipient
+ *           numbers to Twilio's authoritative response (never trusting spoofable POST body).
+ *           Replays of completed/failed/foreign/fake CallSids are strictly rejected with 403.
+ */
+export async function verifyTwilioVoiceOrLiveCall(req, res, next) {
+  const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const accountSid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const signature = req.headers['x-twilio-signature'];
+
+  // Mode A: Standard cryptographic Twilio webhook signature
+  if (signature && typeof signature === 'string') {
+    if (!authToken) {
+      return res.status(503).type('text/plain').send('TWILIO_AUTH_TOKEN is required for Twilio webhook validation');
+    }
+    const candidates = buildCandidateWebhookUrls(req);
+    const params = req.body && typeof req.body === 'object' ? req.body : {};
+    const isValid = candidates.some((url) => twilio.validateRequest(authToken, signature, url, params));
+    if (!isValid) {
+      return res.status(403).type('text/plain').send('Invalid Twilio webhook signature');
+    }
+    req.twilioAuthMethod = 'TWILIO_SIGNATURE';
+    req.twilioVerifiedCall = null;
+    return next();
+  }
+
+  // Mode B: Independent live Call REST API verification (for unsigned Twilio Trial Custom TwiML proxy)
+  const callSid = String(req.body?.CallSid || req.query?.CallSid || '').trim();
+  if (!callSid || !CALL_SID_RE.test(callSid)) {
+    return res.status(403).type('text/plain').send('Missing X-Twilio-Signature header');
+  }
+  if (!accountSid || !authToken) {
+    return res.status(403).type('text/plain').send('Missing X-Twilio-Signature header');
+  }
+
+  try {
+    const client = twilio(accountSid, authToken);
+    const fetchWithTimeout = () =>
+      Promise.race([
+        client.calls(callSid).fetch(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('TWILIO_API_TIMEOUT')), 7000)),
+      ]);
+    let call;
+    try {
+      call = await fetchWithTimeout();
+    } catch (firstErr) {
+      if (firstErr.message !== 'TWILIO_API_TIMEOUT') throw firstErr;
+      call = await fetchWithTimeout();
+    }
+
+    if (!call || call.accountSid !== accountSid) {
+      return res.status(403).type('text/plain').send('CallSid does not belong to configured Twilio account');
+    }
+    if (!['in-progress', 'ringing', 'queued'].includes(String(call.status || '').toLowerCase())) {
+      return res.status(403).type('text/plain').send(`CallSid is not active (status=${call.status})`);
+    }
+
+    req.twilioAuthMethod = 'TWILIO_CALL_API_VERIFIED';
+    req.twilioVerifiedCall = {
+      sid: call.sid,
+      from: call.from,
+      to: call.to,
+      direction: call.direction,
+      status: call.status,
+      duration: call.duration != null ? parseInt(String(call.duration), 10) || null : null,
+    };
+    return next();
+  } catch (err) {
+    console.warn(`[twilio-voice] Live CallSid verification rejected CallSid=${callSid.slice(0, 10)}...: ${err.message}`);
+    return res.status(403).type('text/plain').send('Unable to verify live Twilio CallSid');
+  }
+}
+
 /**
  * Builds Phase 0 Voice greeting TwiML using official `twilio.twiml.VoiceResponse`.
  * Uses only trial-supported verbs/attributes: <Response>, <Gather>, <Say>, <Hangup>.

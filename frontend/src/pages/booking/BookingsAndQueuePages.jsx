@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Eye, Copy, CheckCircle2, XCircle, Calendar, ArrowUpRight, ShieldAlert, Plus } from 'lucide-react';
+import { Eye, Copy, CheckCircle2, XCircle, Calendar, ArrowUpRight, ShieldAlert, Plus, MessageSquare, Send, FileText, Download } from 'lucide-react';
+import { downloadBookingInvoicePdf } from './BookingInvoicePage.jsx';
 import { api, unwrap } from '../../services/api.js';
 import { formatINR, formatDateTimeIST, humanizeEnum, extractErrorMessage } from '../../utils/format.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -110,6 +111,68 @@ export function BookingsListPage() {
   const [cancelReason, setCancelReason] = useState('');
   const [reschedTarget, setReschedTarget] = useState(null);
   const [newStart, setNewStart] = useState('');
+  const [smsOpen, setSmsOpen] = useState(false);
+  const [smsLang, setSmsLang] = useState('hi');
+  const [smsConsent, setSmsConsent] = useState(false);
+  const [smsResult, setSmsResult] = useState(null);
+  const [completeTarget, setCompleteTarget] = useState(null);
+  const [compForm, setCompForm] = useState({
+    actualQuantity: '',
+    actualHours: '',
+    actualFuelConsumedL: '',
+    additionalApprovedCharges: '0',
+    discountAmount: '0',
+    advancePaidAmount: '0',
+    farmerAcknowledged: false,
+    completionNotes: '',
+  });
+  const [generatedInvoiceRes, setGeneratedInvoiceRes] = useState(null);
+
+  const stageMut = useMutation({
+    mutationFn: ({ id, targetStage, notes }) => unwrap(api.post(`/booking/bookings/${id}/stage`, { targetStage, notes })),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['booking-list'] });
+      qc.invalidateQueries({ queryKey: ['booking-detail', detailId] });
+      toast.success(`Stage updated → ${res.booking_stage}`);
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+
+  const completeInvoiceMut = useMutation({
+    mutationFn: ({ id, payload }) => unwrap(api.post(`/booking/bookings/${id}/complete-and-invoice`, payload)),
+    onSuccess: (res) => {
+      setGeneratedInvoiceRes(res);
+      qc.invalidateQueries({ queryKey: ['booking-list'] });
+      qc.invalidateQueries({ queryKey: ['booking-detail', detailId] });
+      if (res.invoicePending) toast.warning('Work completed; invoice pending rate configuration.');
+      else if (res.deduplicated) toast.info(`Existing invoice ${res.invoice?.invoiceNumber} returned.`);
+      else toast.success(`Invoice ${res.invoice?.invoiceNumber} generated immediately!`);
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
+
+  const smsPreviewQ = useQuery({
+    queryKey: ['booking-sms-preview', detailId, smsLang],
+    queryFn: () => unwrap(api.get(`/booking/bookings/${detailId}/sms-preview`, { params: { lang: smsLang } })),
+    enabled: Boolean(detailId && smsOpen),
+  });
+
+  const sendBookingSmsMut = useMutation({
+    mutationFn: () =>
+      unwrap(
+        api.post(`/booking/bookings/${detailId}/send-confirmation-sms`, {
+          consentConfirmed: smsConsent,
+          language: smsLang,
+        })
+      ),
+    onSuccess: (res) => {
+      setSmsResult(res);
+      qc.invalidateQueries({ queryKey: ['twilio-sms-history'] });
+      if (res.deduplicated) toast.info('Duplicate SMS prevented — already sent for this booking.');
+      else toast.success('Booking confirmation SMS submitted to Twilio (status: queued)');
+    },
+    onError: (e) => toast.error(extractErrorMessage(e)),
+  });
 
   const q = useQuery({
     queryKey: ['booking-list', search, status],
@@ -210,10 +273,28 @@ export function BookingsListPage() {
               <div className="flex justify-end gap-1">
                 <Button size="sm" variant="outline" icon={Eye} onClick={() => setDetailId(r.id)} />
                 <Button size="sm" variant="outline" icon={Copy} title="Copy Hindi Message" onClick={() => copyHindi(r.id)} />
-                {['CONFIRMED', 'RESCHEDULE_REQUIRED'].includes(r.status) && (
+                {['CONFIRMED', 'RESCHEDULE_REQUIRED', 'IN_PROGRESS'].includes(r.status) && (
                   <>
                     <Button size="sm" variant="outline" icon={Calendar} title="Reschedule" onClick={() => { setReschedTarget(r); setNewStart(new Date(r.requested_start).toISOString().slice(0, 16)); }} />
-                    <Button size="sm" icon={CheckCircle2} title="Complete Job" onClick={() => completeMut.mutate(r.id)} />
+                    <Button
+                      size="sm"
+                      icon={CheckCircle2}
+                      title="Complete & Generate Invoice"
+                      onClick={() => {
+                        setGeneratedInvoiceRes(null);
+                        setCompForm({
+                          actualQuantity: String(r.estimated_quantity ?? r.standardized_acres ?? ''),
+                          actualHours: '',
+                          actualFuelConsumedL: '',
+                          additionalApprovedCharges: '0',
+                          discountAmount: '0',
+                          advancePaidAmount: '0',
+                          farmerAcknowledged: false,
+                          completionNotes: '',
+                        });
+                        setCompleteTarget(r);
+                      }}
+                    />
                   </>
                 )}
                 {!['CANCELLED', 'COMPLETED'].includes(r.status) && (
@@ -229,10 +310,127 @@ export function BookingsListPage() {
         {detailQ.isLoading ? <LoadingSkeleton rows={4} /> : detailQ.data ? (
           <div className="space-y-4 text-[13px]">
             <div className="rounded-lg border border-border bg-app-bg p-3 space-y-1">
-              <div><strong>{detailQ.data.code}</strong> · {detailQ.data.farmer_name} · {detailQ.data.service_name}</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div><strong>{detailQ.data.code}</strong> · {detailQ.data.farmer_name} · {detailQ.data.service_name}</div>
+                {['CONFIRMED', 'ALLOCATED', 'IN_PROGRESS'].includes(String(detailQ.data.status || '').toUpperCase()) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={MessageSquare}
+                    onClick={() => {
+                      setSmsResult(null);
+                      setSmsConsent(false);
+                      setSmsOpen(true);
+                    }}
+                  >
+                    Send Booking SMS
+                  </Button>
+                )}
+                {String(detailQ.data.status || '').toUpperCase() === 'COMPLETED' && (
+                  <div className="flex gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={Download}
+                      onClick={() =>
+                        downloadBookingInvoicePdf(detailQ.data.id, detailQ.data.code, toast).catch((e) =>
+                          toast.error(extractErrorMessage(e))
+                        )
+                      }
+                    >
+                      Download PDF
+                    </Button>
+                    <Link to={`/booking/bookings/${detailQ.data.id}/invoice`}>
+                      <Button size="sm" icon={FileText}>View Invoice</Button>
+                    </Link>
+                  </div>
+                )}
+              </div>
               <div>Field: {detailQ.data.field_name} ({Number(detailQ.data.standardized_acres).toFixed(2)} ac) · Weather: <strong>{detailQ.data.weather_decision}</strong> · Fuel: <strong>{detailQ.data.fuel_readiness}</strong></div>
               <div>Est. Charge: <strong>{formatINR(detailQ.data.estimated_amount)}</strong> · Internal Cost: {formatINR(detailQ.data.internal_cost_estimate)} · Est. Margin: {formatINR(detailQ.data.estimated_margin)}</div>
+              <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                <span className="text-[12px] text-muted">Stage: <strong className="text-ink">{detailQ.data.booking_stage || detailQ.data.status}</strong></span>
+                {detailQ.data.status === 'CONFIRMED' && (!detailQ.data.booking_stage || ['CONFIRMED', 'ALLOCATED'].includes(detailQ.data.booking_stage)) && (
+                  <Button size="sm" variant="outline" loading={stageMut.isPending} onClick={() => stageMut.mutate({ id: detailQ.data.id, targetStage: 'PREPARING_EQUIPMENT' })}>Start Prep</Button>
+                )}
+                {detailQ.data.booking_stage === 'PREPARING_EQUIPMENT' && (
+                  <Button size="sm" variant="outline" loading={stageMut.isPending} onClick={() => stageMut.mutate({ id: detailQ.data.id, targetStage: 'READY_FOR_DISPATCH' })}>Mark Ready</Button>
+                )}
+                {detailQ.data.booking_stage === 'READY_FOR_DISPATCH' && (
+                  <Button size="sm" variant="outline" loading={stageMut.isPending} onClick={() => stageMut.mutate({ id: detailQ.data.id, targetStage: 'DISPATCHED' })}>Dispatch</Button>
+                )}
+                {['DISPATCHED', 'ARRIVED_AT_FIELD'].includes(detailQ.data.booking_stage) && (
+                  <Button size="sm" variant="outline" loading={stageMut.isPending} onClick={() => stageMut.mutate({ id: detailQ.data.id, targetStage: 'IN_PROGRESS' })}>Start Work</Button>
+                )}
+              </div>
             </div>
+
+            {smsOpen && (
+              <div className="rounded-lg border border-primary/25 bg-[#f0fdf4]/60 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-ink">Booking Confirmation SMS</div>
+                  <select
+                    value={smsLang}
+                    onChange={(e) => setSmsLang(e.target.value)}
+                    className="rounded border border-border bg-white px-2 py-1 text-[12px]"
+                  >
+                    <option value="hi">Hindi (हिंदी)</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+
+                {smsPreviewQ.isLoading ? (
+                  <div className="text-[12px] text-muted">Loading preview…</div>
+                ) : smsPreviewQ.data ? (
+                  <>
+                    <div className="text-[12px] text-muted">
+                      To: <strong className="text-ink">{smsPreviewQ.data.recipientPhone || 'Missing phone'}</strong> · Mode:{' '}
+                      <StatusBadge
+                        status={smsPreviewQ.data.isTrialFallback ? 'PENDING' : 'ACTIVE'}
+                        label={smsPreviewQ.data.isTrialFallback ? 'TRIAL FALLBACK (sms_order_confirmation)' : 'CUSTOM'}
+                      />
+                    </div>
+                    <div className="rounded border border-border bg-white p-2.5 text-[12px] text-ink">
+                      <div className="mb-1 text-[11px] font-medium text-muted">Full Booking Message ({smsLang.toUpperCase()}):</div>
+                      {smsPreviewQ.data.activeCustomMessage}
+                    </div>
+                    {smsPreviewQ.data.isTrialFallback && (
+                      <div className="rounded border border-warning/30 bg-[#fef3c7]/50 p-2 text-[11px] text-ink">
+                        {smsPreviewQ.data.disclaimer}
+                      </div>
+                    )}
+                    <label className="flex items-start gap-2 text-[12px] text-ink">
+                      <input
+                        type="checkbox"
+                        checked={smsConsent}
+                        onChange={(e) => setSmsConsent(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>I confirm farmer consent to send this booking confirmation SMS.</span>
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" onClick={() => setSmsOpen(false)}>Close</Button>
+                      <Button
+                        size="sm"
+                        icon={Send}
+                        loading={sendBookingSmsMut.isPending}
+                        disabled={!smsConsent || !smsPreviewQ.data.recipientPhone}
+                        onClick={() => sendBookingSmsMut.mutate()}
+                      >
+                        Confirm & Send SMS
+                      </Button>
+                    </div>
+                    {smsResult && (
+                      <div className="rounded border border-border bg-white p-2 text-[11px] text-muted">
+                        Status: <strong className="text-ink">{smsResult.notification?.status} ({smsResult.twilioStatus || smsResult.notification?.twilioStatus})</strong>
+                        {smsResult.notification?.providerMessageIdRedacted ? ` · SID: ${smsResult.notification.providerMessageIdRedacted}` : ''}
+                        {smsResult.deduplicated ? ' · Duplicate prevented' : ''}
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            )}
             <div>
               <h4 className="mb-1.5 font-semibold text-ink">Status History ({detailQ.data.statusHistory.length})</h4>
               <div className="space-y-1.5">
@@ -267,6 +465,102 @@ export function BookingsListPage() {
             <Button type="submit" loading={reschedMut.isPending}>Validate & Reschedule</Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={Boolean(completeTarget)} onClose={() => setCompleteTarget(null)} title={`Complete Work & Generate Invoice — ${completeTarget?.code || ''}`} size="lg">
+        {!generatedInvoiceRes ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              completeInvoiceMut.mutate({
+                id: completeTarget.id,
+                payload: {
+                  actualQuantity: compForm.actualQuantity ? Number(compForm.actualQuantity) : null,
+                  actualHours: compForm.actualHours ? Number(compForm.actualHours) : null,
+                  actualFuelConsumedL: compForm.actualFuelConsumedL ? Number(compForm.actualFuelConsumedL) : null,
+                  additionalApprovedCharges: Number(compForm.additionalApprovedCharges || 0),
+                  discountAmount: Number(compForm.discountAmount || 0),
+                  advancePaidAmount: Number(compForm.advancePaidAmount || 0),
+                  farmerAcknowledged: compForm.farmerAcknowledged,
+                  completionNotes: compForm.completionNotes || null,
+                },
+              });
+            }}
+            className="space-y-4"
+          >
+            <div className="rounded-lg border border-border bg-app-bg p-3 text-[12px]">
+              <strong>{completeTarget?.farmer_name}</strong> · {completeTarget?.service_name} · Field: {completeTarget?.field_name} · Est: <strong>{formatINR(completeTarget?.estimated_amount)}</strong>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Input label="Actual Serviced Qty (Acres/Hrs/Days)" type="number" step="0.01" value={compForm.actualQuantity} onChange={(e) => setCompForm((f) => ({ ...f, actualQuantity: e.target.value }))} />
+              <Input label="Actual Working Hours" type="number" step="0.1" value={compForm.actualHours} onChange={(e) => setCompForm((f) => ({ ...f, actualHours: e.target.value }))} />
+              <Input label="Actual Fuel Consumed (L)" type="number" step="0.1" value={compForm.actualFuelConsumedL} onChange={(e) => setCompForm((f) => ({ ...f, actualFuelConsumedL: e.target.value }))} />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Input label="Approved Extra Charges (₹)" type="number" step="1" value={compForm.additionalApprovedCharges} onChange={(e) => setCompForm((f) => ({ ...f, additionalApprovedCharges: e.target.value }))} />
+              <Input label="Approved Discount (₹)" type="number" step="1" value={compForm.discountAmount} onChange={(e) => setCompForm((f) => ({ ...f, discountAmount: e.target.value }))} />
+              <Input label="Advance Received (₹)" type="number" step="1" value={compForm.advancePaidAmount} onChange={(e) => setCompForm((f) => ({ ...f, advancePaidAmount: e.target.value }))} />
+            </div>
+            <Input label="Completion Notes" value={compForm.completionNotes} onChange={(e) => setCompForm((f) => ({ ...f, completionNotes: e.target.value }))} placeholder="Actual field notes, partial area remarks, etc." />
+            <label className="flex items-center gap-2 text-[12px] text-ink">
+              <input type="checkbox" checked={compForm.farmerAcknowledged} onChange={(e) => setCompForm((f) => ({ ...f, farmerAcknowledged: e.target.checked }))} />
+              Farmer acknowledged actual completed work & area.
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" type="button" onClick={() => setCompleteTarget(null)}>Cancel</Button>
+              <Button type="submit" icon={FileText} loading={completeInvoiceMut.isPending}>Complete & Generate Invoice</Button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-4 text-[13px]">
+            {generatedInvoiceRes.invoicePending ? (
+              <div className="rounded-lg border border-warning/40 bg-[#fef3c7]/40 p-4">
+                <div className="font-semibold text-warning">Work Completed — Invoice Pending</div>
+                <p className="mt-1 text-muted">{generatedInvoiceRes.reason}</p>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-success/30 bg-[#f0fdf4]/60 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-[15px] font-semibold text-ink">Invoice Generated: {generatedInvoiceRes.invoice.invoiceNumber}</div>
+                  <StatusBadge status={generatedInvoiceRes.invoice.status} />
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-3">
+                  <div>Subtotal: <strong>{formatINR(generatedInvoiceRes.invoice.subtotal)}</strong></div>
+                  <div>Discount: <strong>{formatINR(generatedInvoiceRes.invoice.discountAmount)}</strong></div>
+                  <div>Tax: <strong>{formatINR(generatedInvoiceRes.invoice.taxAmount)}</strong></div>
+                  <div>Total Payable: <strong>{formatINR(generatedInvoiceRes.invoice.totalAmount)}</strong></div>
+                  <div>Paid / Advance: <strong>{formatINR(generatedInvoiceRes.invoice.paidAmount)}</strong></div>
+                  <div>Outstanding: <strong className="text-danger">{formatINR(generatedInvoiceRes.invoice.outstandingAmount)}</strong></div>
+                </div>
+                <div className="text-[11px] text-muted">
+                  Reservations reconciled: {generatedInvoiceRes.reconciledReservations ?? 0}
+                  {generatedInvoiceRes.deduplicated ? ' · Duplicate completion prevented' : ''}
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              {generatedInvoiceRes.invoice?.id && (
+                <>
+                  <Button
+                    variant="outline"
+                    icon={Download}
+                    onClick={() =>
+                      downloadBookingInvoicePdf(completeTarget.id, generatedInvoiceRes.invoice.invoiceNumber, toast).catch((e) =>
+                        toast.error(extractErrorMessage(e))
+                      )
+                    }
+                  >
+                    Download PDF
+                  </Button>
+                  <Link to={`/booking/bookings/${completeTarget.id}/invoice`}>
+                    <Button icon={FileText}>View / Print Invoice</Button>
+                  </Link>
+                </>
+              )}
+              <Button variant="outline" onClick={() => setCompleteTarget(null)}>Done</Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

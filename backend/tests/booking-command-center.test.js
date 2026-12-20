@@ -6,6 +6,11 @@ import { createApp } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { prisma } from '../src/config/db.js';
 import { getBookingPool, closeBookingPool } from '../src/modules/booking/booking.db.js';
+import { closeInspectionPool } from '../src/modules/integrations/upstreamAdapter.js';
+import { closeIntegrationPool } from '../src/modules/inventory-maintenance/adapters/integrationPool.js';
+import { closeTelephonyPool } from '../src/modules/telephony/exotel.service.js';
+import { closeVoiceIvrPool } from '../src/modules/telephony/twilioVoiceIvr.service.js';
+import { closeWhatsappPool } from '../src/modules/telephony/twilioWhatsapp.service.js';
 import { convertAreaToAcres, computeGeoJsonPolygonArea, estimateTravel } from '../src/modules/booking/geoAndUnits.service.js';
 import { estimateFuelReadiness } from '../src/modules/booking/weatherAndFuel.service.js';
 
@@ -91,10 +96,16 @@ test.after(async () => {
     await pool.query(`DELETE FROM farmers WHERE id = $1::uuid`, [frid]).catch(() => {});
   }
   server.closeAllConnections?.();
-  server.close();
+  await new Promise((resolve) => server.close(resolve));
   await closeBookingPool();
+  await Promise.allSettled([
+    closeInspectionPool(),
+    closeIntegrationPool(),
+    closeTelephonyPool(),
+    closeVoiceIvrPool(),
+    closeWhatsappPool(),
+  ]);
   await prisma.$disconnect().catch(() => {});
-  process.exit(0);
 });
 
 test('1. District-specific bigha conversion preserves factor and flags missing district rule', async () => {
@@ -176,27 +187,30 @@ test('5. Live Command Center Dashboard, Reference, Weather, Readiness, Timeline 
 
 test('6. Manual inquiry lifecycle, duplicate farmer rejection & unpowered attachment fuel check', async () => {
   const ref = (await apiReq('GET', '/api/v1/booking/reference', { token: bookingToken })).json.data;
-  const sanwer = ref.villages.find((v) => v.name === 'Sanwer');
+  const sanwer = ref.villages.find((v) => v.name === 'Sanwer') || ref.villages[0];
   const rotSvc = ref.services.find((s) => s.code === 'SVC-ROTAVATOR');
+  const pool = getBookingPool();
+  const existingFarmer = (await pool.query(`SELECT id, phone FROM farmers WHERE is_active = true ORDER BY code LIMIT 1`)).rows[0];
+  assert.ok(existingFarmer, 'Expected at least 1 active farmer in DB');
+  const existingPhone10 = String(existingFarmer.phone).replace(/\D/g, '').slice(-10);
 
   const inq = await apiReq('POST', '/api/v1/booking/inquiries', {
     token: bookingToken,
-    body: { source: 'PHONE_CALL', phone: '9826111001', callerName: 'Test Caller', villageId: sanwer.id, requestedServiceId: rotSvc.id, notes: '12 bigha rotavator test' },
+    body: { source: 'PHONE_CALL', phone: existingPhone10, callerName: 'Test Caller', villageId: sanwer.id, requestedServiceId: rotSvc.id, notes: '12 bigha rotavator test' },
   });
   assert.equal(inq.status, 201);
   createdInquiryIds.push(inq.json.data.id);
-  // Auto-matched existing farmer FRM-0001
-  assert.ok(inq.json.data.farmer_id);
+  // Auto-matched existing active farmer by normalized Indian phone number
+  assert.equal(inq.json.data.farmer_id, existingFarmer.id);
 
   // Duplicate phone farmer registration must return 409
   const dup = await apiReq('POST', '/api/v1/booking/farmers', {
     token: bookingToken,
-    body: { fullName: 'Duplicate Test', phone: '9826111001', villageId: sanwer.id },
+    body: { fullName: 'Duplicate Test', phone: existingPhone10, villageId: sanwer.id },
   });
   assert.equal(dup.status, 409);
 
   // Attachment fuel check must be NOT_APPLICABLE (never double-counted)
-  const pool = getBookingPool();
   const att = await pool.query(`SELECT e.id FROM equipment e WHERE e.category = 'ATTACHMENT' LIMIT 1`);
   const fuelAtt = await estimateFuelReadiness({ equipmentId: att.rows[0].id, productiveHours: 5, roadDistanceKm: 10 });
   assert.equal(fuelAtt.status, 'NOT_APPLICABLE');

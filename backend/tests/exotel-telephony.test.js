@@ -56,7 +56,11 @@ test('2. Exotel GET Passthru matches live farmer, creates inquiry + call_log + c
 
   const sid = `SIM-EXO-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   createdCallSids.push(sid);
-  const tok = process.env.EXOTEL_WEBHOOK_TOKEN?.trim();
+  const prevToken = process.env.EXOTEL_WEBHOOK_TOKEN;
+  const prevAllowDev = process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+  process.env.EXOTEL_WEBHOOK_TOKEN = 'test-exotel-secret-2026';
+  delete process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+  const tok = process.env.EXOTEL_WEBHOOK_TOKEN;
   const qs = new URLSearchParams({
     CallSid: sid,
     CallFrom: `+91${String(farmer.phone).replace(/\D/g, '').slice(-10)}`,
@@ -64,70 +68,90 @@ test('2. Exotel GET Passthru matches live farmer, creates inquiry + call_log + c
     Direction: 'incoming',
     CallStatus: 'ringing',
     isSimulated: 'true',
-    ...(tok ? { token: tok } : {}),
+    token: tok,
   });
 
-  const r1 = await fetch(`${rootUrl}/api/webhooks/exotel/voice?${qs}`);
-  const j1 = await r1.json();
-  assert.equal(r1.status, 200);
-  assert.equal(j1.data.deduplicated, false);
-  assert.equal(j1.data.farmerMatched, true);
-  assert.equal(j1.data.farmer.id, farmer.id);
-  assert.equal(j1.data.action, 'CALLBACK_REQUEST_CREATED');
-
-  // Duplicate retry with exact same CallSid -> deduplicated: true
-  const r2 = await fetch(`${rootUrl}/api/webhooks/exotel/voice?${qs}`);
-  const j2 = await r2.json();
-  assert.equal(r2.status, 200);
-  assert.equal(j2.data.deduplicated, true);
-
-  // Verify exactly 1 row in each table
-  const cLog = await pool.query(`SELECT COUNT(*)::int AS cnt FROM call_logs WHERE call_sid = $1`, [sid]);
-  const cTask = await pool.query(`SELECT COUNT(*)::int AS cnt FROM callback_tasks WHERE call_sid = $1`, [sid]);
-  const cInq = await pool.query(`SELECT COUNT(*)::int AS cnt FROM inquiries WHERE external_call_id = $1`, [sid]);
-  assert.equal(cLog.rows[0].cnt, 1);
-  assert.equal(cTask.rows[0].cnt, 1);
-  assert.equal(cInq.rows[0].cnt, 1);
-});
-
-test('3. Unknown caller creates callback inquiry, status webhook updates call_log, auth token enforced', async () => {
-  const sid = `SIM-UNK-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-  createdCallSids.push(sid);
-
-  const tok = process.env.EXOTEL_WEBHOOK_TOKEN?.trim();
-  const tokQs = tok ? `&token=${encodeURIComponent(tok)}` : '';
-  const r1 = await fetch(
-    `${rootUrl}/api/webhooks/exotel/voice?CallSid=${sid}&CallFrom=09999888777&CallTo=07314800001&isSimulated=true${tokQs}`
-  );
-  const j1 = await r1.json();
-  assert.equal(r1.status, 200);
-  assert.equal(j1.data.farmerMatched, false);
-  assert.equal(j1.data.normalizedPhone, '+919999888777');
-
-  // Call status callback updates duration & ended status
-  const rs = await fetch(`${rootUrl}/api/webhooks/exotel/call-status${tok ? `?token=${encodeURIComponent(tok)}` : ''}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ CallSid: sid, CallStatus: 'no-answer', DialCallDuration: 0, isSimulated: 'true' }),
-  });
-  const js = await rs.json();
-  assert.equal(rs.status, 200);
-  assert.equal(js.data.updated, true);
-  assert.equal(js.data.isMissedCall, true);
-
-  // Token auth check
-  const prevToken = process.env.EXOTEL_WEBHOOK_TOKEN;
-  process.env.EXOTEL_WEBHOOK_TOKEN = 'test-secret-token-123';
   try {
-    const denied = await fetch(`${rootUrl}/api/webhooks/exotel/voice?CallSid=DENY1&CallFrom=9826000001`);
-    assert.equal(denied.status, 401);
-    const allowed = await fetch(
-      `${rootUrl}/api/webhooks/exotel/voice?CallSid=${sid}&CallFrom=09999888777&token=test-secret-token-123`
-    );
-    assert.equal(allowed.status, 200);
+    const r1 = await fetch(`${rootUrl}/api/webhooks/exotel/voice?${qs}`);
+    const j1 = await r1.json();
+    assert.equal(r1.status, 200);
+    assert.equal(j1.data.deduplicated, false);
+    assert.equal(j1.data.farmerMatched, true);
+    assert.equal(j1.data.farmer.id, farmer.id);
+    assert.equal(j1.data.action, 'CALLBACK_REQUEST_CREATED');
+
+    // Duplicate retry with exact same CallSid -> deduplicated: true
+    const r2 = await fetch(`${rootUrl}/api/webhooks/exotel/voice?${qs}`);
+    const j2 = await r2.json();
+    assert.equal(r2.status, 200);
+    assert.equal(j2.data.deduplicated, true);
+
+    // Verify exactly 1 row in each table
+    const cLog = await pool.query(`SELECT COUNT(*)::int AS cnt FROM call_logs WHERE call_sid = $1`, [sid]);
+    const cTask = await pool.query(`SELECT COUNT(*)::int AS cnt FROM callback_tasks WHERE call_sid = $1`, [sid]);
+    const cInq = await pool.query(`SELECT COUNT(*)::int AS cnt FROM inquiries WHERE external_call_id = $1`, [sid]);
+    assert.equal(cLog.rows[0].cnt, 1);
+    assert.equal(cTask.rows[0].cnt, 1);
+    assert.equal(cInq.rows[0].cnt, 1);
   } finally {
     if (prevToken === undefined) delete process.env.EXOTEL_WEBHOOK_TOKEN;
     else process.env.EXOTEL_WEBHOOK_TOKEN = prevToken;
+    if (prevAllowDev === undefined) delete process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+    else process.env.EXOTEL_ALLOW_DEV_UNSIGNED = prevAllowDev;
+  }
+});
+
+test('3. Unknown caller creates callback inquiry, status webhook updates call_log, fail-closed & proxy auth enforced', async () => {
+  const sid = `SIM-UNK-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  createdCallSids.push(sid);
+
+  const prevToken = process.env.EXOTEL_WEBHOOK_TOKEN;
+  const prevAllowDev = process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+
+  // Fail closed when no token configured and dev opt-in not enabled
+  delete process.env.EXOTEL_WEBHOOK_TOKEN;
+  delete process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+  const failClosed = await fetch(`${rootUrl}/api/webhooks/exotel/voice?CallSid=FAILCLOSED1&CallFrom=09999888777`);
+  assert.equal(failClosed.status, 503);
+
+  // Even with EXOTEL_ALLOW_DEV_UNSIGNED=true, proxied requests (ngrok/X-Forwarded-For) MUST be rejected
+  process.env.EXOTEL_ALLOW_DEV_UNSIGNED = 'true';
+  const proxyBlocked = await fetch(`${rootUrl}/api/webhooks/exotel/voice?CallSid=PROXYBLOCK1&CallFrom=09999888777`, {
+    headers: { 'X-Forwarded-For': '203.0.113.10' },
+  });
+  assert.equal(proxyBlocked.status, 503);
+
+  delete process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+  process.env.EXOTEL_WEBHOOK_TOKEN = 'test-secret-token-123';
+  const tokQs = `&token=${encodeURIComponent(process.env.EXOTEL_WEBHOOK_TOKEN)}`;
+  try {
+    const r1 = await fetch(
+      `${rootUrl}/api/webhooks/exotel/voice?CallSid=${sid}&CallFrom=09999888777&CallTo=07314800001&isSimulated=true${tokQs}`
+    );
+    const j1 = await r1.json();
+    assert.equal(r1.status, 200);
+    assert.equal(j1.data.farmerMatched, false);
+    assert.equal(j1.data.normalizedPhone, '+919999888777');
+
+    // Call status callback updates duration & ended status
+    const rs = await fetch(`${rootUrl}/api/webhooks/exotel/call-status?token=${encodeURIComponent(process.env.EXOTEL_WEBHOOK_TOKEN)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ CallSid: sid, CallStatus: 'no-answer', DialCallDuration: 0, isSimulated: 'true' }),
+    });
+    const js = await rs.json();
+    assert.equal(rs.status, 200);
+    assert.equal(js.data.updated, true);
+    assert.equal(js.data.isMissedCall, true);
+
+    // Wrong/missing token rejected with 401
+    const denied = await fetch(`${rootUrl}/api/webhooks/exotel/voice?CallSid=DENY1&CallFrom=9826000001`);
+    assert.equal(denied.status, 401);
+  } finally {
+    if (prevToken === undefined) delete process.env.EXOTEL_WEBHOOK_TOKEN;
+    else process.env.EXOTEL_WEBHOOK_TOKEN = prevToken;
+    if (prevAllowDev === undefined) delete process.env.EXOTEL_ALLOW_DEV_UNSIGNED;
+    else process.env.EXOTEL_ALLOW_DEV_UNSIGNED = prevAllowDev;
   }
 
   // Protected inbox returns calls & callbacks

@@ -24,6 +24,7 @@ import {
   Select,
   Textarea,
   StatusBadge,
+  AgriGeoMap,
 } from '../../components/shared/index.js';
 
 function defaultStartLocal() {
@@ -53,7 +54,7 @@ export default function IndividualBookingWizardPage() {
     discountAmount: '0',
     paymentAgreement: 'STANDARD',
     notes: '',
-    includeLiveWeather: false,
+    includeLiveWeather: true,
     acknowledgeWeatherReview: false,
   });
   const [recResult, setRecResult] = useState(null);
@@ -463,6 +464,94 @@ export default function IndividualBookingWizardPage() {
             )}
           </div>
 
+          {/* Geospatial Field & Route Overview (OpenStreetMap) */}
+          {(() => {
+            const lat = recResult.destinationCoords?.latitude ?? (selectedField?.latitude != null ? Number(selectedField.latitude) : null);
+            const lng = recResult.destinationCoords?.longitude ?? (selectedField?.longitude != null ? Number(selectedField.longitude) : null);
+            const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
+            const route = recResult.routePreview;
+            return (
+              <div className="rounded-card border border-border bg-card p-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[14px] font-semibold text-ink">Field Location, Boundary & Route (OpenStreetMap)</div>
+                  {route && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className={`rounded px-2 py-0.5 font-medium ${route.isRoadVerified ? 'bg-[#dcfce7] text-success' : 'bg-[#fef3c7] text-warning'}`}>
+                        {route.isRoadVerified ? `Verified Road (${route.provider})` : 'Estimated Road (Haversine × 1.28)'}
+                      </span>
+                      <span className="text-muted">{route.distanceKm} km · ~{route.travelMinutes} min</span>
+                    </div>
+                  )}
+                </div>
+                {hasCoords || selectedField?.geojson_polygon ? (
+                  <AgriGeoMap
+                    center={hasCoords ? [lat, lng] : [22.7196, 75.8577]}
+                    zoom={14}
+                    height={280}
+                    polygon={selectedField?.geojson_polygon || null}
+                    routeCoords={route?.geometry || null}
+                    markers={
+                      hasCoords
+                        ? [{ lat, lng, label: selectedField?.name || 'Selected Field', kind: 'field', popup: `${Number(selectedField?.standardized_acres || 0).toFixed(2)} acres` }]
+                        : []
+                    }
+                  />
+                ) : (
+                  <div className="rounded border border-warning/30 bg-[#fef3c7]/40 p-3 text-[12px] text-ink">
+                    Field coordinates have not been configured yet. Using village/depot fallback for travel and weather estimates.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Hourly Weather Forecast Timeline (Open-Meteo) */}
+          {recResult.hourlyWeather?.hourlyBreakdown?.length > 0 && (
+            <div className="rounded-card border border-border bg-card p-4">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                <div className="font-semibold text-ink">Hourly Window Weather Forecast ({recResult.hourlyWeather.source})</div>
+                <span className="text-[11px] text-muted">{recResult.hourlyWeather.dataNote}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6">
+                {recResult.hourlyWeather.hourlyBreakdown.map((h) => (
+                  <div
+                    key={h.time}
+                    className={`rounded border p-2 text-[11px] ${
+                      h.status === 'WEATHER_BLOCKED'
+                        ? 'border-danger/40 bg-[#fee2e2]/40'
+                        : h.status === 'CAUTION'
+                        ? 'border-warning/40 bg-[#fef3c7]/40'
+                        : 'border-success/30 bg-[#f0fdf4]/50'
+                    }`}
+                  >
+                    <div className="font-semibold text-ink">{h.time.slice(11, 16)} IST</div>
+                    <div>{h.temperatureC ?? '—'}°C · Rain {h.precipitationMm ?? 0} mm</div>
+                    <div className="text-muted">Prob {h.precipitationProbPct ?? '—'}% · Wind {h.windSpeedKmph ?? '—'}</div>
+                    {h.soilMoisture != null && <div className="text-muted">Soil est. {h.soilMoisture}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {recResult.missingData?.length > 0 && (
+            <div className="rounded-card border border-warning/40 bg-[#fef3c7]/40 p-3 text-[12px]">
+              <div className="font-semibold text-warning">Missing / Unverified Data Advisories</div>
+              <ul className="mt-1 list-inside list-disc text-ink">
+                {recResult.missingData.map((m, i) => <li key={i}>{m}</li>)}
+              </ul>
+            </div>
+          )}
+
+          {recResult.rejectionsSummary?.compatibility?.length > 0 && (
+            <div className="rounded-card border border-danger/30 bg-[#fee2e2]/30 p-3 text-[12px]">
+              <div className="font-semibold text-danger">Compatibility Rejections</div>
+              <ul className="mt-1 list-inside list-disc text-ink">
+                {recResult.rejectionsSummary.compatibility.map((c, i) => <li key={i}>{c}</li>)}
+              </ul>
+            </div>
+          )}
+
           {recResult.blockingReasons?.length > 0 && !form.acknowledgeWeatherReview && (
             <div className="rounded-card border border-danger/40 bg-[#fee2e2]/30 p-4 text-[13px]">
               <div className="mb-1 flex items-center gap-2 font-semibold text-danger">
@@ -524,9 +613,50 @@ export default function IndividualBookingWizardPage() {
                     <div><Fuel className="mr-1 inline h-3.5 w-3.5" /> Fuel: {rec.fuel.isPowered ? `Tank ${rec.fuel.currentEstimatedL} L / Est. ${rec.fuel.totalEstimatedFuelL} L` : 'Via Tractor'}</div>
                   </div>
                   <p className="mt-2 text-[12px] text-ink">{rec.explanation}</p>
+                  {rec.scoreBreakdown && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                      <span className="rounded bg-app-bg px-2 py-0.5 text-muted">Base: {rec.scoreBreakdown.base}</span>
+                      <span className="rounded bg-app-bg px-2 py-0.5 text-muted">Travel: {rec.scoreBreakdown.travelPenalty}</span>
+                      <span className="rounded bg-app-bg px-2 py-0.5 text-muted">Fuel: {rec.scoreBreakdown.fuelPenalty}</span>
+                      <span className="rounded bg-app-bg px-2 py-0.5 text-muted">Workload: {rec.scoreBreakdown.workloadPenalty}</span>
+                      {rec.scoreBreakdown.sameVillageBonus > 0 && (
+                        <span className="rounded bg-[#dcfce7] px-2 py-0.5 text-success">Same Village: +{rec.scoreBreakdown.sameVillageBonus}</span>
+                      )}
+                      {rec.scoreBreakdown.maintenancePenalty < 0 && (
+                        <span className="rounded bg-[#fef3c7] px-2 py-0.5 text-warning">Maint Soon: {rec.scoreBreakdown.maintenancePenalty}</span>
+                      )}
+                      {rec.scoreBreakdown.refuelPenalty < 0 && (
+                        <span className="rounded bg-[#fef3c7] px-2 py-0.5 text-warning">Refuel: {rec.scoreBreakdown.refuelPenalty}</span>
+                      )}
+                      <span className="rounded bg-primary/10 px-2 py-0.5 font-semibold text-primary">Total: {rec.scoreBreakdown.total}</span>
+                    </div>
+                  )}
                 </div>
               );
             })}
+            {recResult.alternativeSlots?.length > 0 && (
+              <div className="rounded-card border border-primary/25 bg-[#f0fdf4]/60 p-4">
+                <div className="mb-2 text-[13px] font-semibold text-ink">Verified Alternative Time Slots</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {recResult.alternativeSlots.map((slot, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => {
+                        const istLocal = new Date(new Date(slot.requestedStart).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 16);
+                        setForm((p) => ({ ...p, requestedStart: istLocal }));
+                        setStep(2);
+                      }}
+                      className="rounded border border-primary/30 bg-white p-2.5 text-left text-[12px] hover:border-primary"
+                    >
+                      <div className="font-semibold text-primary">{slot.label}</div>
+                      <div className="text-muted">{formatDateTimeIST(slot.requestedStart)}</div>
+                      <div className="mt-0.5 text-ink">{slot.primaryCode}{slot.attachmentCode ? ` + ${slot.attachmentCode}` : ''} · Score {slot.topScore}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {recResult.recommendations.length === 0 && (
               <div className="rounded-card border border-border bg-card p-6 text-center text-[13px] text-muted">
                 No feasible conflict-free combination found for this window. You can adjust time or place the request onto the <strong>Fair Waiting List</strong>.

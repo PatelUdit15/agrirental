@@ -767,14 +767,27 @@ export async function createField(payload, user, req) {
   // Optional GeoJSON polygon validation & area calculation
   let normalizedPolygon = null;
   let mapEstimatedAcres = null;
+  let centroidLat = null;
+  let centroidLng = null;
+  let measuredAreaSqm = null;
+  let discrepancyPct = null;
   let lat = payload.latitude ?? null;
   let lon = payload.longitude ?? null;
+  const entranceLat = payload.entranceLat ?? null;
+  const entranceLng = payload.entranceLng ?? null;
   if (payload.geojsonPolygon) {
     const poly = computeGeoJsonPolygonArea(payload.geojsonPolygon);
     normalizedPolygon = poly.normalizedGeoJson;
     mapEstimatedAcres = poly.acres;
-    if (lat == null) lat = poly.centroid.latitude;
-    if (lon == null) lon = poly.centroid.longitude;
+    centroidLat = poly.centroid?.latitude ?? null;
+    centroidLng = poly.centroid?.longitude ?? null;
+    measuredAreaSqm = poly.sqMetres ?? null;
+    if (conv.standardizedAcres && conv.standardizedAcres > 0 && mapEstimatedAcres != null) {
+      const rawPct = ((mapEstimatedAcres - conv.standardizedAcres) / conv.standardizedAcres) * 100;
+      discrepancyPct = Math.max(-9999.99, Math.min(9999.99, roundNum(rawPct, 2)));
+    }
+    if (lat == null) lat = centroidLat;
+    if (lon == null) lon = centroidLng;
   }
 
   const id = uuid();
@@ -783,6 +796,8 @@ export async function createField(payload, user, req) {
     `INSERT INTO fields (
       id, code, name, farmer_id, village_id, original_area, original_unit,
       conversion_factor, standardized_acres, crop_type, latitude, longitude,
+      entrance_lat, entrance_lng, centroid_lat, centroid_lng,
+      measured_area_sqm, measured_at, measurement_source, discrepancy_pct,
       access_instructions, soil_type, irrigation_status, terrain_type,
       road_accessibility, geojson_polygon, map_estimated_acres,
       area_verified, area_verification_notes, last_verified_at,
@@ -791,8 +806,10 @@ export async function createField(payload, user, req) {
       $1::uuid, $2, $3, $4::uuid, $5::uuid, $6, $7::"LandUnit",
       $8, $9, $10, $11, $12,
       $13, $14, $15, $16,
-      $17, $18::jsonb, $19,
-      $20, $21, $22,
+      $17, $18, $19, $20,
+      $21, $22, $23, $24,
+      $25, $26::jsonb, $27,
+      $28, $29, $30,
       true, NOW(), NOW()
     ) RETURNING *`,
     [
@@ -808,6 +825,14 @@ export async function createField(payload, user, req) {
       payload.cropType || null,
       lat,
       lon,
+      entranceLat,
+      entranceLng,
+      centroidLat,
+      centroidLng,
+      measuredAreaSqm,
+      normalizedPolygon ? new Date() : null,
+      normalizedPolygon ? 'MAP_POLYGON_ESTIMATE' : null,
+      discrepancyPct,
       payload.accessInstructions || null,
       payload.soilType || null,
       payload.irrigationStatus || null,
@@ -825,7 +850,7 @@ export async function createField(payload, user, req) {
   return { field: rows[0], conversion: conv };
 }
 
-export async function updateFieldPolygon(fieldId, { geojsonPolygon, latitude, longitude }) {
+export async function updateFieldPolygon(fieldId, { geojsonPolygon, latitude, longitude, entranceLat, entranceLng }) {
   const pool = getBookingPool();
   const poly = geojsonPolygon ? computeGeoJsonPolygonArea(geojsonPolygon) : null;
   const { rows } = await pool.query(
@@ -834,6 +859,13 @@ export async function updateFieldPolygon(fieldId, { geojsonPolygon, latitude, lo
          map_estimated_acres = COALESCE($3, map_estimated_acres),
          latitude = COALESCE($4, latitude),
          longitude = COALESCE($5, longitude),
+         entrance_lat = COALESCE($6, entrance_lat),
+         entrance_lng = COALESCE($7, entrance_lng),
+         centroid_lat = COALESCE($8, centroid_lat),
+         centroid_lng = COALESCE($9, centroid_lng),
+         measured_area_sqm = COALESCE($10, measured_area_sqm),
+         measured_at = CASE WHEN $2::jsonb IS NOT NULL THEN NOW() ELSE measured_at END,
+         measurement_source = CASE WHEN $2::jsonb IS NOT NULL THEN 'MAP_POLYGON_ESTIMATE' ELSE measurement_source END,
          updated_at = NOW()
      WHERE id = $1::uuid
      RETURNING *`,
@@ -843,6 +875,11 @@ export async function updateFieldPolygon(fieldId, { geojsonPolygon, latitude, lo
       poly ? poly.acres : null,
       latitude ?? poly?.centroid?.latitude ?? null,
       longitude ?? poly?.centroid?.longitude ?? null,
+      entranceLat ?? null,
+      entranceLng ?? null,
+      poly?.centroid?.latitude ?? null,
+      poly?.centroid?.longitude ?? null,
+      poly?.sqMetres ?? null,
     ]
   );
   if (!rows.length) throw Errors.notFound('Field not found');
@@ -1037,7 +1074,6 @@ export async function resolveApplicableRate(client, { serviceId, groupId = null 
  */
 export async function createBulkGroupBooking(payload, user, req) {
   const pool = getBookingPool();
-  const client = await pool.connect();
   const items = Array.isArray(payload.items) ? payload.items : [];
   if (items.length === 0) {
     throw Errors.badRequest('Bulk booking requires at least one farmer/field item', 'EMPTY_BULK_ITEMS');
@@ -1053,6 +1089,7 @@ export async function createBulkGroupBooking(payload, user, req) {
     seenKeys.add(k);
   }
 
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
